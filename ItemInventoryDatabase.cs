@@ -161,7 +161,9 @@ internal sealed class ItemInventoryDatabase : IDisposable
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            DataSource = path, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = true,
+            // The writer owns one long-lived connection. Close bootstrap and writer
+            // connections directly so a pool timer cannot close them after plugin unload.
+            DataSource = path, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false,
         }.ToString());
         connection.Open();
         using var command = connection.CreateCommand();
