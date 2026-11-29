@@ -209,6 +209,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
     public void EmergencyStop()
     {
         runtimeStopped = true;
+        ResetDutyExitSync();
         StopBmrFollow();
         followController.Reset();
         smoothFollow.Stop();
@@ -518,6 +519,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
         if (!plugin.Configuration.LinkEnabled || runtimeStopped || IsLeader)
         {
+            ResetDutyExitSync();
             ddPullWaiting = false;
             ddPullGate.Update(false, false, 0, 0, 0, Environment.TickCount64);
             ReleaseFollowMovement();
@@ -528,6 +530,9 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 smoothFollow.Follow(manualLeader.Position - manualLocal.Position);
             return;
         }
+        var inStableDutyTerritory = IsInStableDutyTerritory();
+        if (!inStableDutyTerritory)
+            ResetDutyExitSync();
         if (!TryGetLeader(out var leader, out _))
         {
             ReleaseFollowMovement();
@@ -546,6 +551,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             return;
         }
         WorldLinkStatus = "同じワールド・連携可能";
+        if (inStableDutyTerritory && UpdateDutyExitSync(leader, now))
+            return;
         SyncLeaderBmrControls(leader);
         if (!vnavRecoveryActive && IsVnavMovementRunning() && !lifestreamBusyThisFrame)
         {
@@ -595,6 +602,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             {
                 case "stop":
                     runtimeStopped = true;
+                    ResetDutyExitSync();
                     StopBmrFollow();
                     StopCombatAutomation();
                     followController.Reset();
@@ -699,6 +707,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         target.CharacterName = fast.CharacterName;
         target.WorldName = fast.WorldName;
         target.TerritoryType = fast.TerritoryType;
+        target.PlayerObjectId = fast.PlayerObjectId;
         target.X = fast.X;
         target.Y = fast.Y;
         target.Z = fast.Z;
@@ -1977,6 +1986,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 CharacterName = Plugin.PlayerState.CharacterName,
                 WorldName = Plugin.PlayerState.CurrentWorld.Value.Name.ToString(),
                 TerritoryType = Plugin.ClientState.TerritoryType,
+                PlayerObjectId = local.GameObjectId,
                 X = local.Position.X,
                 Y = local.Position.Y,
                 Z = local.Position.Z,
@@ -2031,6 +2041,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 CharacterName = Plugin.PlayerState.CharacterName,
                 WorldName = Plugin.PlayerState.CurrentWorld.Value.Name.ToString(),
                 TerritoryType = Plugin.ClientState.TerritoryType,
+                PlayerObjectId = local.GameObjectId,
                 X = local.Position.X,
                 Y = local.Position.Y,
                 Z = local.Position.Z,
@@ -2818,6 +2829,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     private void ResetForLogout()
     {
+        ResetDutyExitSync();
         ResetMovementObservation();
         while (receivedStates.TryDequeue(out _))
         {
@@ -2873,6 +2885,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     private void ClearCrossWorldAutomation()
     {
+        ResetDutyExitSync();
         ResetMovementObservation();
         StopBmrFollow();
         StopCombatAutomation();
@@ -2990,6 +3003,7 @@ internal readonly record struct OccultAetheryte(uint TerritoryType, uint PlaceNa
 
 public sealed class LinkedCharacterState
 {
+    public ulong PlayerObjectId { get; set; }
     public string? BmrPreset { get; set; }
     public bool BmrPresetKnown { get; set; }
     public bool BmrForceDisabled { get; set; }
