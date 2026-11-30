@@ -11,6 +11,7 @@
     <Compile Include="../../HousingPurchaseTypes.cs" Link="HousingPurchaseTypes.cs" />
     <Compile Include="../../TemporaryBooleanSetting.cs" Link="TemporaryBooleanSetting.cs" />
     <Compile Include="../../CombatAutomationPolicy.cs" Link="CombatAutomationPolicy.cs" />
+    <Compile Include="../../BmrRoleDodgePolicy.cs" Link="BmrRoleDodgePolicy.cs" />
     <Compile Include="../../FollowStateMachine.cs" Link="FollowStateMachine.cs" />
     <Compile Include="../../LotteryPayment.cs" Link="LotteryPayment.cs" />
     <Compile Include="../../FollowController.cs" Link="FollowController.cs" />

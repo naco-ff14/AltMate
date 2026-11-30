@@ -1930,6 +1930,20 @@ public sealed partial class MainWindow : Window
             plugin.Configuration.SyncBmrControls = syncBmr;
             plugin.Configuration.Save();
         }
+        var roleDodge = plugin.Configuration.BmrRoleDodgeEnabled;
+        if (ImGui.Checkbox(Loc.L("BMRの回避余白をフォロワーのロール別に変更（試験）",
+                "Role-based BMR dodge cushion for followers (experimental)"), ref roleDodge))
+        {
+            plugin.Configuration.BmrRoleDodgeEnabled = roleDodge;
+            plugin.Configuration.Save();
+        }
+        if (roleDodge)
+        {
+            ImGui.TextWrapped(Loc.L("BMRの自動移動：近接0.5／ヒーラー1.5／遠隔3y。散開先は保証しません。",
+                "BMR Automatic movement: melee 0.5 / healer 1.5 / ranged 3y. Does not guarantee spread."));
+            if (plugin.CharacterLink.BmrRoleDodgeStatus.Length > 0)
+                ImGui.TextDisabled(plugin.CharacterLink.BmrRoleDodgeStatus);
+        }
         if (syncBmr && plugin.CharacterLink.IsLeader)
         {
             if (ImGui.Button("BMR AI ON")) plugin.CharacterLink.SetLinkedBmrAi(true);

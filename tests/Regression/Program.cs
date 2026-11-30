@@ -4,6 +4,15 @@ using System.Reflection;
 
 FollowRegression.Run();
 CombatRegression.Run();
+foreach (var job in new uint[] { 2, 4, 20, 22, 29, 30, 34, 39, 41 })
+    Require(BmrRoleDodgePolicy.ForJob(job) == "Small", "melee cushion");
+foreach (var job in new uint[] { 6, 24, 28, 33, 40 })
+    Require(BmrRoleDodgePolicy.ForJob(job) == "Medium", "healer cushion");
+foreach (var job in new uint[] { 5, 7, 23, 25, 26, 27, 31, 35, 36, 38, 42 })
+    Require(BmrRoleDodgePolicy.ForJob(job) == "Large", "ranged cushion");
+foreach (var job in new uint[] { 0, 1, 3, 19, 21, 32, 37, 8, 43, 9999 })
+    Require(BmrRoleDodgePolicy.ForJob(job) == null, "tank and unsupported job unchanged");
+Require(!new Configuration().BmrRoleDodgeEnabled, "BMR role dodge defaults off");
 MovementActionRegression.Run();
 CompanyCreditRegression.Run();
 var pullGate = new DeepDungeonPullGate();

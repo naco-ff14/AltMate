@@ -470,6 +470,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         // ネイティブUIへ触れる処理を最優先で止める。予約済み操作も持ち越さない。
         if (!IsLocalCharacterReady())
         {
+            UpdateBmrRoleDodge(false);
             ResetForLogout();
             return;
         }
@@ -519,6 +520,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
         if (!plugin.Configuration.LinkEnabled || runtimeStopped || IsLeader)
         {
+            UpdateBmrRoleDodge(false);
             ResetDutyExitSync();
             ddPullWaiting = false;
             ddPullGate.Update(false, false, 0, 0, 0, Environment.TickCount64);
@@ -537,6 +539,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         {
             ReleaseFollowMovement();
             StopCombatAutomation();
+            UpdateBmrRoleDodge(false);
             followState.Enter(FollowState.AwaitingLeader);
             LastAction = "リーダーの通信・転送完了を待機中";
             return;
@@ -545,6 +548,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         var currentWorld = Plugin.PlayerState.CurrentWorld.Value.Name.ToString();
         if (!leader.WorldName.Equals(currentWorld, StringComparison.OrdinalIgnoreCase))
         {
+            UpdateBmrRoleDodge(false);
             ClearCrossWorldAutomation();
             WorldLinkStatus = $"別ワールドのため連携停止：{currentWorld} / {leader.WorldName}";
             LastAction = "リーダーと別ワールドのため連携停止";
@@ -552,8 +556,13 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         }
         WorldLinkStatus = "同じワールド・連携可能";
         if (inStableDutyTerritory && UpdateDutyExitSync(leader, now))
+        {
+            UpdateBmrRoleDodge(false);
             return;
+        }
         SyncLeaderBmrControls(leader);
+        UpdateBmrRoleDodge(inStableDutyTerritory && leader.InDuty &&
+            leader.TerritoryType == Plugin.ClientState.TerritoryType, leader);
         if (!vnavRecoveryActive && IsVnavMovementRunning() && !lifestreamBusyThisFrame)
         {
             smoothFollow.Stop();
@@ -2974,6 +2983,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     public void Dispose()
     {
+        DisposeBmrRoleDodge();
         StopBmrFollow();
         if (combatAutomationActive)
             StopCombatAutomation();
