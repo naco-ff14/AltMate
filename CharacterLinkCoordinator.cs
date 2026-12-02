@@ -476,6 +476,14 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         }
 
         var now = DateTime.UtcNow;
+        if (Plugin.Condition[ConditionFlag.RidingPillion])
+        {
+            // 相乗りが成立したら失敗回数を破棄する。降車直後はリーダーの乗車情報が
+            // 遅れて届くことがあるため、次の乗車要求にも通常の再試行間隔を適用する。
+            ResetPillionAttempts();
+            lastRideUtc = now;
+            mountedByRouletteFallback = false;
+        }
         occultSourceApproachActive = false;
         zoneTransitionApproachActive = false;
         if (now < smoothFollowTestUntilUtc && TryGetLeaderObject(out _, out var testLeader) &&
@@ -2398,11 +2406,10 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         }
 
         var distance = Vector3.Distance(local.Position, leaderObject.Position);
-        if (!leader.Mounted || Plugin.Condition[ConditionFlag.Mounted] ||
-            Plugin.Condition[ConditionFlag.RidingPillion])
+        if (!leader.Mounted || Plugin.Condition[ConditionFlag.Mounted])
             ResetPillionAttempts();
         if (plugin.Configuration.AutoRidePillionEnabled && leader.Mounted &&
-            !Plugin.Condition[ConditionFlag.Mounted] && !Plugin.Condition[ConditionFlag.RidingPillion])
+            !Plugin.Condition[ConditionFlag.Mounted])
         {
             StopBmrFollow();
             StopVnavRecovery();
