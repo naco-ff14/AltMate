@@ -1948,6 +1948,13 @@ public sealed partial class MainWindow : Window
                 plugin.Configuration.Save();
                 plugin.CharacterLink.SettingsChanged();
             }
+            var sealedAreaTransfer = plugin.Configuration.SyncSealedAreaTransferEnabled;
+            if (ImGui.Checkbox(Loc.L("封鎖空間への強制転送を自動承認", "Automatically accept sealed-area transfer"), ref sealedAreaTransfer))
+            {
+                plugin.Configuration.SyncSealedAreaTransferEnabled = sealedAreaTransfer;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
             var acceptPartyInvite = plugin.Configuration.AutoAcceptPartyInviteEnabled;
             if (ImGui.Checkbox(Loc.L("フォロワーがPT招待を自動承認", "Follower automatically accepts party invitations"), ref acceptPartyInvite))
             {

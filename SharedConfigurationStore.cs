@@ -312,6 +312,7 @@ internal sealed class SharedConfigurationStore : IDisposable
         target.AutoRidePillionEnabled = incoming.AutoRidePillionEnabled;
         target.MountRouletteFallbackEnabled = incoming.MountRouletteFallbackEnabled;
         target.AutoAcceptPartyInviteEnabled = incoming.AutoAcceptPartyInviteEnabled;
+        target.SyncSealedAreaTransferEnabled = incoming.SyncSealedAreaTransferEnabled;
         target.PauseLinkInCombat = incoming.PauseLinkInCombat;
         target.FollowStartDistance = incoming.FollowStartDistance;
         target.FollowMaxDistance = incoming.FollowMaxDistance;
@@ -366,6 +367,7 @@ internal sealed class SharedConfigurationStore : IDisposable
         if (current.AutoRidePillionEnabled != baseline.AutoRidePillionEnabled) target.AutoRidePillionEnabled = current.AutoRidePillionEnabled;
         if (current.MountRouletteFallbackEnabled != baseline.MountRouletteFallbackEnabled) target.MountRouletteFallbackEnabled = current.MountRouletteFallbackEnabled;
         if (current.AutoAcceptPartyInviteEnabled != baseline.AutoAcceptPartyInviteEnabled) target.AutoAcceptPartyInviteEnabled = current.AutoAcceptPartyInviteEnabled;
+        if (current.SyncSealedAreaTransferEnabled != baseline.SyncSealedAreaTransferEnabled) target.SyncSealedAreaTransferEnabled = current.SyncSealedAreaTransferEnabled;
         if (current.PauseLinkInCombat != baseline.PauseLinkInCombat) target.PauseLinkInCombat = current.PauseLinkInCombat;
         if (Math.Abs(current.FollowStartDistance - baseline.FollowStartDistance) > 0.001f) target.FollowStartDistance = current.FollowStartDistance;
         if (current.FollowMaxDistance != baseline.FollowMaxDistance) target.FollowMaxDistance = current.FollowMaxDistance;

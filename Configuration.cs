@@ -29,6 +29,7 @@ public sealed class Configuration : IPluginConfiguration
     public bool AutoRidePillionEnabled { get; set; } = true;
     public bool MountRouletteFallbackEnabled { get; set; } = true;
     public bool AutoAcceptPartyInviteEnabled { get; set; } = true;
+    public bool SyncSealedAreaTransferEnabled { get; set; } = true;
     public bool PauseLinkInCombat { get; set; } = true;
     public bool FollowNearby { get; set; }
     public bool SpreadFollowers { get; set; } = true;

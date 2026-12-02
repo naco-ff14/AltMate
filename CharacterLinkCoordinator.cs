@@ -184,7 +184,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         followController = new FollowController();
         TryHookActions();
         TryHookTeleport();
-        TryHookPraetoriumInteraction();
+        TryHookDutyObjectInteraction();
         TryStartNetwork();
         Plugin.Framework.Update += OnFrameworkUpdate;
     }
@@ -532,6 +532,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
         if (!plugin.Configuration.LinkEnabled || runtimeStopped || IsLeader)
         {
+            ClearPendingInteraction();
+            linkedInteractionConfirmationExpiresUtc = default;
             ResetFollowerBmrStartup();
             UpdateBmrRoleDodge(false);
             ResetDutyExitSync();
@@ -666,12 +668,14 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                         state.InteractionSequence != lastReceivedInteractionSequence)
                     {
                         lastReceivedInteractionSequence = state.InteractionSequence;
+                        pendingInteractionTerritory = state.TerritoryType;
+                        pendingDutyObjectInteraction = state.DutyObjectInteraction;
                         pendingInteractionTargetDataId = state.InteractionTargetDataId;
                         pendingInteractionTargetName = state.InteractionTargetName;
                         pendingInteractionTargetPosition = new Vector3(
                             state.InteractionTargetX, state.InteractionTargetY, state.InteractionTargetZ);
                         pendingInteractionExpiresUtc = DateTime.UtcNow.AddSeconds(
-                            IsPraetoriumObject(Plugin.ClientState.TerritoryType, state.InteractionTargetDataId) ? 40 :
+                            pendingDutyObjectInteraction ? 40 :
                             IsOccultAetherytePosition(Plugin.ClientState.TerritoryType,
                                 pendingInteractionTargetPosition) ? 60 : 15);
                     }
@@ -835,6 +839,11 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             return;
         lastTravelPromptCheckUtc = now;
 
+        if (plugin.Configuration.SyncSealedAreaTransferEnabled &&
+            leader.InDuty && leader.TerritoryType == Plugin.ClientState.TerritoryType &&
+            Plugin.Condition[ConditionFlag.BoundByDuty] && TryAcceptSealedAreaTransfer())
+            return;
+
         if (plugin.Configuration.SyncReturnEnabled && now <= returnConfirmationExpiresUtc)
             TryAcceptReturnConfirmation();
         if (plugin.Configuration.SyncDutyCommenceEnabled &&
@@ -859,14 +868,14 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             plugin.Configuration.SyncLeaderInteractionEnabled &&
             DateTime.UtcNow <= linkedInteractionConfirmationExpiresUtc)
         {
-            if (praetoriumConfirmationTarget.Length > 0 &&
-                (Plugin.ClientState.TerritoryType != PraetoriumTerritory ||
-                 !addon->PromptText->NodeText.ToString().Contains(praetoriumConfirmationTarget,
+            if (dutyObjectConfirmationTarget.Length > 0 &&
+                (Plugin.ClientState.TerritoryType != dutyObjectConfirmationTerritory ||
+                 !addon->PromptText->NodeText.ToString().Contains(dutyObjectConfirmationTarget,
                      StringComparison.OrdinalIgnoreCase)))
                 return;
             addon->AtkUnitBase.FireCallbackInt(0);
             linkedInteractionConfirmationExpiresUtc = DateTime.MinValue;
-            praetoriumConfirmationTarget = string.Empty;
+            dutyObjectConfirmationTarget = string.Empty;
             LastAction = "リーダーと同じ移動確認を承認";
             return;
         }
@@ -1101,6 +1110,28 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         addon->AtkUnitBase.FireCallbackInt(0);
         lastTeleportAcceptUtc = now;
         AreaSyncStatus = "テレポ勧誘を承認";
+    }
+
+    private unsafe bool TryAcceptSealedAreaTransfer()
+    {
+        var addon = (AddonSelectYesno*)Plugin.GameGui.GetAddonByName("SelectYesno").Address;
+        if (addon == null || !addon->AtkUnitBase.IsVisible || addon->PromptText == null ||
+            addon->YesButton == null || !addon->YesButton->IsEnabled)
+            return false;
+
+        const uint sealedAreaTransferPrompt = 102631;
+        var row = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Addon>()
+            .GetRowOrDefault(sealedAreaTransferPrompt);
+        var expected = row?.Text.ToString();
+        var actual = addon->PromptText->NodeText.ToString();
+        if (string.IsNullOrWhiteSpace(expected) ||
+            !string.Concat(actual.Where(c => !char.IsWhiteSpace(c)))
+                .Equals(string.Concat(expected.Where(c => !char.IsWhiteSpace(c))), StringComparison.Ordinal))
+            return false;
+
+        addon->AtkUnitBase.FireCallbackInt(0);
+        AreaSyncStatus = "封鎖空間への強制転送を承認";
+        return true;
     }
 
     private unsafe void TryAcceptPartyInvitation(DateTime now)
@@ -2606,6 +2637,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             target.ObjectKind != Dalamud.Game.ClientState.Objects.Enums.ObjectKind.Pc &&
             target.ObjectKind != Dalamud.Game.ClientState.Objects.Enums.ObjectKind.Treasure)
         {
+            observedDutyObjectInteraction = CanSyncDutyObjects() &&
+                target.ObjectKind == Dalamud.Game.ClientState.Objects.Enums.ObjectKind.EventObj;
             observedInteractionTargetDataId = target.BaseId;
             observedInteractionTargetName = target.Name.TextValue;
             observedInteractionTargetPosition = target.Position;
@@ -2623,15 +2656,15 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             observedInteractionTargetDataId != 0 &&
             now - observedInteractionTargetUtc <= TimeSpan.FromSeconds(2))
         {
-            if (praetoriumInteractionHook?.IsEnabled != true ||
-                !IsPraetoriumObject(Plugin.ClientState.TerritoryType, observedInteractionTargetDataId))
+            if (!observedDutyObjectInteraction || lastNativeDutyObjectDataId != observedInteractionTargetDataId ||
+                now - lastNativeDutyObjectInteractionUtc > TimeSpan.FromSeconds(2))
                 BroadcastInteraction(observedInteractionTargetDataId, observedInteractionTargetName,
-                    observedInteractionTargetPosition);
+                    observedInteractionTargetPosition, observedDutyObjectInteraction);
         }
         leaderWasInInteraction = inInteraction;
     }
 
-    private void BroadcastInteraction(uint dataId, string name, Vector3 position)
+    private void BroadcastInteraction(uint dataId, string name, Vector3 position, bool dutyObjectInteraction)
     {
         if (sender is null)
             return;
@@ -2649,6 +2682,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 ContentId = Plugin.PlayerState.ContentId,
                 TerritoryType = Plugin.ClientState.TerritoryType,
                 InteractionSequence = interactionSequence,
+                DutyObjectInteraction = dutyObjectInteraction,
                 InteractionTargetDataId = dataId,
                 InteractionTargetName = name,
                 InteractionTargetX = position.X,
@@ -2709,8 +2743,15 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             ClearPendingInteraction();
             return false;
         }
-        var praetoriumInteraction = IsPraetoriumObject(Plugin.ClientState.TerritoryType, pendingInteractionTargetDataId);
-        if (praetoriumInteraction && IsBlocked())
+        var dutyObjectInteraction = pendingDutyObjectInteraction;
+        if (dutyObjectInteraction && (!CanSyncDutyObjects() ||
+            pendingInteractionTerritory != Plugin.ClientState.TerritoryType ||
+            !Plugin.PartyList.Any(member => (ulong)member.ContentId == plugin.Configuration.LinkLeaderContentId)))
+        {
+            ClearPendingInteraction();
+            return false;
+        }
+        if (dutyObjectInteraction && IsBlocked())
         {
             smoothFollow.Stop();
             return true;
@@ -2728,6 +2769,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             return false;
         var target = Plugin.ObjectTable
             .Where(x => x.IsValid() && x.IsTargetable && x.BaseId == pendingInteractionTargetDataId)
+            .Where(x => !dutyObjectInteraction ||
+                x.ObjectKind == Dalamud.Game.ClientState.Objects.Enums.ObjectKind.EventObj)
             .OrderBy(x => Vector3.DistanceSquared(x.Position, pendingInteractionTargetPosition))
             .FirstOrDefault();
         if (target is null)
@@ -2744,7 +2787,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         }
 
         var distance = Vector3.Distance(local.Position, target.Position);
-        if (distance > (praetoriumInteraction ? 2f : 2.8f))
+        if (distance > (dutyObjectInteraction ? 2f : 2.8f))
         {
             StopVnavRecovery();
             smoothFollow.Follow(target.Position - local.Position,
@@ -2762,7 +2805,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         Plugin.TargetManager.Target = target;
         lastInteractionAttemptUtc = now;
         linkedInteractionConfirmationExpiresUtc = now.AddSeconds(5);
-        praetoriumConfirmationTarget = praetoriumInteraction ? target.Name.TextValue : string.Empty;
+        dutyObjectConfirmationTerritory = Plugin.ClientState.TerritoryType;
+        dutyObjectConfirmationTarget = dutyObjectInteraction ? target.Name.TextValue : string.Empty;
         targetSystem->InteractWithObject(native, false);
         LastAction = $"リーダーと同じ対象を操作：{target.Name.TextValue}";
         ClearPendingInteraction();
@@ -2771,6 +2815,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     private void ClearPendingInteraction()
     {
+        pendingInteractionTerritory = 0;
+        pendingDutyObjectInteraction = false;
         pendingInteractionTargetDataId = 0;
         pendingInteractionTargetName = string.Empty;
         pendingInteractionTargetPosition = default;
@@ -3057,8 +3103,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         useActionHook?.Dispose();
         teleportHook?.Disable();
         teleportHook?.Dispose();
-        praetoriumInteractionHook?.Disable();
-        praetoriumInteractionHook?.Dispose();
+        dutyObjectInteractionHook?.Disable();
+        dutyObjectInteractionHook?.Dispose();
         OnSelectYesnoClosed();
         Plugin.Framework.Update -= OnFrameworkUpdate;
         cancellation.Cancel();
@@ -3159,6 +3205,7 @@ public sealed class LinkedCharacterState
     public bool SyncFreeCompanyEstateEnabled { get; set; }
     public bool AutoOpenNearbyTreasureEnabled { get; set; }
     public uint InteractionSequence { get; set; }
+    public bool DutyObjectInteraction { get; set; }
     public uint InteractionTargetDataId { get; set; }
     public string InteractionTargetName { get; set; } = string.Empty;
     public float InteractionTargetX { get; set; }
