@@ -732,6 +732,9 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         target.InCombat = fast.InCombat;
         target.Mounted = fast.Mounted;
         target.RidingPillion = fast.RidingPillion;
+        target.LinkEnabled = fast.LinkEnabled;
+        target.LeaderContentId = fast.LeaderContentId;
+        target.AutoFollow = fast.AutoFollow;
         target.Flying = fast.Flying;
         target.InDuty = fast.InDuty;
         target.CastActionType = fast.CastActionType;
@@ -2004,6 +2007,9 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 WorldName = Plugin.PlayerState.CurrentWorld.Value.Name.ToString(),
                 TerritoryType = Plugin.ClientState.TerritoryType,
                 PlayerObjectId = local.GameObjectId,
+                LinkEnabled = plugin.Configuration.LinkEnabled && !runtimeStopped,
+                LeaderContentId = plugin.Configuration.LinkLeaderContentId,
+                AutoFollow = plugin.Configuration.AutoFollowEnabled,
                 X = local.Position.X,
                 Y = local.Position.Y,
                 Z = local.Position.Z,
@@ -2059,6 +2065,9 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 WorldName = Plugin.PlayerState.CurrentWorld.Value.Name.ToString(),
                 TerritoryType = Plugin.ClientState.TerritoryType,
                 PlayerObjectId = local.GameObjectId,
+                LinkEnabled = plugin.Configuration.LinkEnabled && !runtimeStopped,
+                LeaderContentId = plugin.Configuration.LinkLeaderContentId,
+                AutoFollow = plugin.Configuration.AutoFollowEnabled,
                 X = local.Position.X,
                 Y = local.Position.Y,
                 Z = local.Position.Z,
@@ -2508,8 +2517,12 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             var leaderRotation = leader.Protocol >= CurrentProtocol
                 ? leader.Rotation
                 : leaderObject.Rotation;
+            var formationSlot = GetFollowFormationSlot(leader, now);
+            if (formationSlot >= 0)
+                StopBmrFollow();
             var follow = followController.Update(local.Position, leaderObject.Position,
-                leaderRotation, spacing, nearby: plugin.Configuration.FollowNearby);
+                leaderRotation, spacing, nearby: plugin.Configuration.FollowNearby,
+                formationSlot: Math.Max(0, formationSlot));
             followState.Enter(follow.IsCatchingUp ? FollowState.CatchUp : FollowState.Following);
             if (!follow.ShouldMove) StopBmrFollow();
             if (follow.ShouldMove &&
@@ -2518,7 +2531,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 smoothFollow.Stop();
                 LastAction = $"vnavmeshで追従復帰中（{distance:0.0}m）";
             }
-            else if (follow.ShouldMove && TryStartBmrFollow(leader, now))
+            else if (follow.ShouldMove && formationSlot < 0 && TryStartBmrFollow(leader, now))
             {
                 smoothFollow.Stop();
                 LastAction = "BMRで追従中";

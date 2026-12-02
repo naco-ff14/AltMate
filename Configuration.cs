@@ -31,6 +31,7 @@ public sealed class Configuration : IPluginConfiguration
     public bool AutoAcceptPartyInviteEnabled { get; set; } = true;
     public bool PauseLinkInCombat { get; set; } = true;
     public bool FollowNearby { get; set; }
+    public bool SpreadFollowers { get; set; } = true;
     public float FollowStartDistance { get; set; } = 5f;
     public bool PreferBossModFollow { get; set; }
     public Dictionary<ulong, FollowOverrides> CharacterFollowOverrides { get; set; } = new();

@@ -18,6 +18,15 @@ internal static class FollowRegression
         Check(!near.Update(new Vector3(2, 0, 0), Vector3.Zero, 3, 5, 100, true).ShouldMove, "leader turning does not circle");
         var approach = near.Update(new Vector3(10, 0, 0), Vector3.Zero, 0, 5, 200, true);
         Check(approach.ShouldMove && approach.Target == new Vector3(5, 0, 0), "nearby approaches nearest boundary");
+        var formation = new FollowController();
+        Check(formation.Update(Vector3.Zero, Vector3.Zero, 0, 5, 0, formationSlot: 0).Target ==
+            new Vector3(0, 0, -5), "first follower keeps the rear target");
+        Check(formation.Update(Vector3.Zero, Vector3.Zero, 0, 5, 100, formationSlot: 1).Target ==
+            new Vector3(-1.4f, 0, -5), "second follower moves to one side");
+        Check(formation.Update(Vector3.Zero, Vector3.Zero, 0, 5, 200, formationSlot: 2).Target ==
+            new Vector3(1.4f, 0, -5), "third follower moves to the other side");
+        Check(formation.Update(Vector3.Zero, Vector3.Zero, 0, 5, 300, formationSlot: 3).Target ==
+            new Vector3(0, 0, -6.4f), "fourth follower moves to the next row");
         foreach (var dc in new[] { "Elemental", "Gaia", "Mana", "Meteor", "Dynamis", "Chaos", "Light", "Aether", "Primal", "Crystal" })
         {
             var types = Enumerable.Range(1, 30).Select(w => HousingPurchaseTypes.Resolve(dc, w)).ToArray();

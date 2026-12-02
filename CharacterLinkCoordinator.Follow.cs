@@ -116,6 +116,32 @@ public sealed partial class CharacterLinkCoordinator
     private FollowOverrides EffectiveFollow => FollowOverrides.Resolve(plugin.Configuration,
         Plugin.PlayerState.ContentId, plugin.Configuration.LinkLeaderContentId);
 
+    private int GetFollowFormationSlot(LinkedCharacterState leader, DateTime now)
+    {
+        if (!plugin.Configuration.SpreadFollowers || plugin.Configuration.FollowNearby ||
+            leader.InCombat || Plugin.Condition[ConditionFlag.InCombat])
+            return -1;
+
+        var localId = Plugin.PlayerState.ContentId;
+        var slot = 0;
+        var hasOtherFollower = false;
+        foreach (var entry in peers)
+        {
+            var peer = entry.Value;
+            if (peer.ContentId == leader.ContentId || peer.LeaderContentId != leader.ContentId ||
+                !peer.LinkEnabled || !peer.AutoFollow || peer.InCombat || peer.RidingPillion || peer.Flying ||
+                peer.InDuty != leader.InDuty || peer.TerritoryType != leader.TerritoryType ||
+                !peer.WorldName.Equals(leader.WorldName, StringComparison.OrdinalIgnoreCase) ||
+                now - peer.ReceivedAtUtc > TimeSpan.FromSeconds(3))
+                continue;
+
+            hasOtherFollower = true;
+            if (peer.ContentId < localId)
+                slot++;
+        }
+        return hasOtherFollower ? slot : -1;
+    }
+
     private void ReleaseFollowMovement()
     {
         smoothFollow.Stop();

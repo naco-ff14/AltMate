@@ -1857,6 +1857,16 @@ public sealed partial class MainWindow : Window
             plugin.CharacterLink.SettingsChanged();
         }
         ImGui.TextDisabled(Loc.L("近くまで寄る：指定距離内で停止。通常追従はAltMateが操作します。", "Nearby: stop within follow distance; AltMate controls normal movement."));
+        var spreadFollowers = plugin.Configuration.SpreadFollowers;
+        if (ImGui.Checkbox(Loc.L("複数のフォロワーの位置をずらす", "Spread out multiple followers"), ref spreadFollowers))
+        {
+            plugin.Configuration.SpreadFollowers = spreadFollowers;
+            plugin.Configuration.Save();
+            plugin.CharacterLink.SettingsChanged();
+        }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(Loc.L("非戦闘時の後方追従で、複数人いるときにAltMateが位置をずらします。",
+                "AltMate spreads out multiple followers when following behind outside combat."));
         var followDistance = plugin.Configuration.FollowStartDistance;
         ImGui.SetNextItemWidth(220 * ImGuiHelpers.GlobalScale);
         if (ImGui.SliderFloat(Loc.T("FollowDistance"), ref followDistance, 1f, 15f, "%.1f m"))
