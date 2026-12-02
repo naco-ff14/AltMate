@@ -9,6 +9,12 @@ public enum BossModCombatRole
 
 internal readonly record struct CombatAutomationPlan(bool BossModMovement, bool? ForbidActions, bool RotationSolver)
 {
+    internal static bool ShouldResumeFollowing(float distanceSquared, float spacing)
+    {
+        var departureDistance = spacing + 0.65f;
+        return distanceSquared > departureDistance * departureDistance;
+    }
+
     internal static CombatAutomationPlan Resolve(bool useBossMod, bool bossModLoaded,
         BossModCombatRole role, bool useRsr, bool rsrLoaded, bool wrathActive, bool caster)
     {

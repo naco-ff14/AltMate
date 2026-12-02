@@ -1915,8 +1915,30 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                         (float)(now - leaderCombatEndedUtc.Value).TotalSeconds;
         if (remaining <= 0)
             StopCombatAutomation();
+        else if (ShouldResumeFollowAfterCombat(now))
+        {
+            StopCombatAutomation();
+            CombatStatus = "戦闘終了・リーダーへの追従を再開";
+        }
         else
             CombatStatus = $"戦闘終了待機中（あと{remaining:0.0}秒）";
+    }
+
+    private bool ShouldResumeFollowAfterCombat(DateTime now)
+    {
+        if (!plugin.Configuration.AutoFollowEnabled || IsBlocked() ||
+            Plugin.ObjectTable.LocalPlayer is not { } local ||
+            !TryGetLeaderObject(out var leader, out var leaderObject))
+            return false;
+
+        var followSettings = EffectiveFollow;
+        var minimum = followSettings.Distance ?? 5f;
+        var maximum = followSettings.MaxDistance ?? minimum;
+        var sample = FollowOverrides.SamplePosition(Plugin.PlayerState.ContentId, leader.ContentId);
+        var (index, count) = GetGroundFollowerOrder(leader, now);
+        var spacing = FollowController.ResolveGroupSpacing(minimum, maximum, index, count, sample.DistanceFraction);
+        var offset = leaderObject.Position - local.Position;
+        return CombatAutomationPlan.ShouldResumeFollowing(offset.X * offset.X + offset.Z * offset.Z, spacing);
     }
 
     private unsafe void UpdateLeaderBarrier(DateTime now)

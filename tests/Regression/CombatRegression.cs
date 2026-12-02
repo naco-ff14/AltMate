@@ -21,6 +21,12 @@ internal static class CombatRegression
             Check(!plan.BossModMovement || role != BossModCombatRole.MovementOnly || plan.ForbidActions == true, "explicit movement role");
             Check(!plan.BossModMovement || role != BossModCombatRole.MovementAndActions || plan.ForbidActions == false, "explicit actions role");
         }
+        Check(!CombatAutomationPlan.ShouldResumeFollowing(5.5f * 5.5f, 5f),
+            "small movement after combat preserves the stop delay");
+        Check(CombatAutomationPlan.ShouldResumeFollowing(6f * 6f, 5f),
+            "a departing leader ends the stop delay");
+        Check(!CombatAutomationPlan.ShouldResumeFollowing(6f * 6f, 7f),
+            "a follower with wider spacing keeps waiting");
         Check(CombatAutomationPlan.Resolve(true, true, BossModCombatRole.PreserveExisting, true, false, false, true)
             == new CombatAutomationPlan(true, null, false), "BMR existing settings preserved");
         Check(CombatAutomationPlan.Resolve(true, true, BossModCombatRole.MovementAndActions, true, true, false, true)
