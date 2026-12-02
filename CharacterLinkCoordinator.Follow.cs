@@ -107,7 +107,8 @@ public sealed partial class CharacterLinkCoordinator
         smoothFollow.Stop();
         if (!TryGetLeaderObject(out _, out var target) || Plugin.ObjectTable.LocalPlayer is not { } local)
         {
-            StopVnavRecovery();
+            if (combatRecovery)
+                FinishCombatFollowRecovery(Environment.TickCount64);
             followState.Enter(FollowState.AwaitingLeader);
             return true;
         }
@@ -124,12 +125,7 @@ public sealed partial class CharacterLinkCoordinator
         var startDistance = keepCombatRange ? CombatRangeStart : 20f;
         if (combatRecovery && (distance <= stopDistance || tick - combatRecoveryStartedAt >= 15000))
         {
-            StopVnavRecovery();
-            combatRecovery = false;
-            followState.ResetProgress();
-            backendRetryAt = tick + 3000;
-            if (IsPluginLoaded("BossModReborn") && plugin.Configuration.UseBossModReborn)
-                combatBmrActive = Plugin.CommandManager.ProcessCommand("/bmrai on");
+            FinishCombatFollowRecovery(tick);
             return true;
         }
         if (!combatRecovery && (distance <= startDistance || (!keepCombatRange && EffectiveFollow.Recovery != true) ||
@@ -148,12 +144,43 @@ public sealed partial class CharacterLinkCoordinator
         if (combatRecovery)
         {
             followState.Enter(FollowState.Recovery);
-            RequestVnavRecovery(target.Position, stopDistance - 2f, now);
+            // Replacing a running path can send the character back to an earlier waypoint.
+            // Finish the current route or stop on reaching healing range before recalculating.
+            if (pendingFollowPath is not null)
+            {
+                CompleteFollowPath();
+                if (pendingFollowPath is null && !followPathIssued)
+                {
+                    FinishCombatFollowRecovery(tick);
+                    LastAction = "接近経路が見つからないためBMRへ移動を戻しました";
+                    return true;
+                }
+            }
+            else if ((!followPathIssued || !IsVnavMovementRunning()) && tick - recoveryRequestAt >= 1000)
+            {
+                StopVnavRecovery();
+                if (!RequestVnavRecovery(target.Position, stopDistance - 2f, now))
+                {
+                    FinishCombatFollowRecovery(tick);
+                    LastAction = "接近経路を開始できないためBMRへ移動を戻しました";
+                    return true;
+                }
+            }
             LastAction = keepCombatRange
                 ? "vnavmeshで回復が届く距離まで接近中"
                 : "BMRの移動停滞を検出・vnavmeshで戦闘位置へ復帰中";
         }
         return true;
+    }
+
+    private void FinishCombatFollowRecovery(long tick)
+    {
+        StopVnavRecovery();
+        combatRecovery = false;
+        followState.ResetProgress();
+        backendRetryAt = tick + 3000;
+        if (IsPluginLoaded("BossModReborn") && plugin.Configuration.UseBossModReborn)
+            combatBmrActive = Plugin.CommandManager.ProcessCommand("/bmrai on");
     }
 
     private long lastWrathCheck;
