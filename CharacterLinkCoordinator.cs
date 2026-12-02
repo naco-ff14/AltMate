@@ -532,6 +532,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
         if (!plugin.Configuration.LinkEnabled || runtimeStopped || IsLeader)
         {
+            dutyFollowTrail.Reset();
             ClearPendingInteraction();
             linkedInteractionConfirmationExpiresUtc = default;
             ResetFollowerBmrStartup();
@@ -570,6 +571,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             return;
         }
         WorldLinkStatus = "同じワールド・連携可能";
+        ObserveDutyFollowTrail(leader);
         if (inStableDutyTerritory && UpdateDutyExitSync(leader, now))
         {
             UpdateBmrRoleDodge(false);
@@ -2571,15 +2573,25 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             var leaderRotation = leader.Protocol >= CurrentProtocol
                 ? leader.Rotation
                 : leaderObject.Rotation;
-            var spreadFollowers = HasOtherGroundFollower(leader, now);
-            var useAltMateFollow = spreadFollowers || maxSpacing > minSpacing;
+            var (followerIndex, followerCount) = GetGroundFollowerOrder(leader, now);
+            var spreadFollowers = followerCount > 1;
+            var groundSpacing = FollowController.ResolveGroupSpacing(minSpacing, maxSpacing,
+                followerIndex, followerCount, positionSample.DistanceFraction);
+            var onDutyTrail = IsInStableDutyTerritory() && leader.InDuty && leader.PlayerObjectId != 0 &&
+                !Plugin.Condition[ConditionFlag.Mounted] && !leader.Mounted;
+            var trailTarget = local.Position;
+            var trailRemaining = 0f;
+            if (onDutyTrail)
+                onDutyTrail = dutyFollowTrail.TryGetTarget(local.Position, groundSpacing, out trailTarget, out trailRemaining);
+            var useAltMateFollow = onDutyTrail || spreadFollowers || maxSpacing > minSpacing;
             var followNearby = plugin.Configuration.FollowNearby;
             if (useAltMateFollow)
                 StopBmrFollow();
             var follow = followController.Update(local.Position, leaderObject.Position,
-                leaderRotation, spacing, nearby: plugin.Configuration.FollowNearby,
+                leaderRotation, groundSpacing, nearby: plugin.Configuration.FollowNearby,
                 lateralOffset: spreadFollowers ? positionSample.LateralOffset : 0f,
-                holdNearbyDistance: spreadFollowers && maxSpacing > minSpacing);
+                holdNearbyDistance: spreadFollowers,
+                trailTarget: onDutyTrail ? trailTarget : null, trailRemaining: trailRemaining);
             followState.Enter(follow.IsCatchingUp ? FollowState.CatchUp : FollowState.Following);
             if (!follow.ShouldMove) StopBmrFollow();
             if (follow.ShouldMove &&
@@ -2596,7 +2608,9 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             else if (follow.ShouldMove)
             {
                 smoothFollow.Follow(follow.Direction, follow.Strength);
-                LastAction = spreadFollowers
+                LastAction = onDutyTrail
+                    ? $"リーダーが通った経路を追従中（{distance:0.0}m）"
+                    : spreadFollowers
                     ? $"他のフォロワーと間隔を取って追従中（{distance:0.0}m）"
                     : followNearby
                     ? $"リーダーの近くへ移動中（{distance:0.0}m）"
@@ -2947,6 +2961,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     private void ResetForLogout()
     {
+        dutyFollowTrail.Reset();
         ResetFollowerBmrStartup();
         ResetDutyExitSync();
         ResetMovementObservation();
@@ -3004,6 +3019,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     private void ClearCrossWorldAutomation()
     {
+        dutyFollowTrail.Reset();
         ResetDutyExitSync();
         ResetMovementObservation();
         StopBmrFollow();

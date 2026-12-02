@@ -1801,8 +1801,8 @@ public sealed partial class MainWindow : Window
                 plugin.Configuration.Save();
                 plugin.CharacterLink.SettingsChanged();
             }
-            ImGui.TextDisabled(Loc.L("キャラごとに範囲内で距離が決まります。同じ値なら固定です。",
-                "Each follower gets a distance within the range. Equal values keep it fixed."));
+            ImGui.TextWrapped(Loc.L("キャラごとに範囲内で距離が決まります。位置ずらしがオンで範囲が狭いときは、前後の間隔を優先します。",
+                "Each follower gets a distance within the range. When follower spacing is on and the range is narrow, gaps take priority."));
             ImGui.TextDisabled($"追従状態: {plugin.CharacterLink.FollowStatus}");
             var preferBmrFollow = plugin.Configuration.PreferBossModFollow;
             if (ImGui.Checkbox(Loc.L("通常追従にBMRを優先（停止時はvnavmeshへ復旧）", "Prefer BMR follow with vnavmesh recovery"), ref preferBmrFollow))

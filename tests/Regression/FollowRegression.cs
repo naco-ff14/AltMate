@@ -14,6 +14,16 @@ internal static class FollowRegression
         Check(LotteryPayment.Confirmed(100, 50, 50), "exact payment confirms entry");
         Check(!LotteryPayment.Confirmed(100, 99, 50), "unrelated amount is ignored");
         var near = new FollowController();
+        var trail = new DutyFollowTrail();
+        trail.Observe(Vector3.Zero, 0);
+        trail.Observe(new Vector3(0, 0, 4), 500);
+        trail.Observe(new Vector3(4, 0, 4), 1000);
+        Check(trail.TryGetTarget(new Vector3(0, 0, 1), 2, out var corner, out _) &&
+            corner == new Vector3(0, 0, 4), "duty trail reaches the corner before turning");
+        Check(trail.TryGetTarget(corner, 2, out var afterCorner, out _) &&
+            afterCorner == new Vector3(2, 0, 4), "duty trail preserves spacing along the route");
+        trail.Observe(new Vector3(100, 0, 100), 1100);
+        Check(!trail.TryGetTarget(corner, 2, out _, out _), "a teleport breaks the old trail");
         Check(!near.Update(new Vector3(2, 0, 0), Vector3.Zero, 0, 5, 0, true).ShouldMove, "nearby holds position");
         Check(!near.Update(new Vector3(2, 0, 0), Vector3.Zero, 3, 5, 100, true).ShouldMove, "leader turning does not circle");
         var approach = near.Update(new Vector3(10, 0, 0), Vector3.Zero, 0, 5, 200, true);
@@ -21,6 +31,13 @@ internal static class FollowRegression
         var samples = new[] { 2UL, 3UL, 4UL }.Select(id => FollowOverrides.SamplePosition(id, 1)).ToArray();
         Check(samples.Select(x => x.DistanceFraction).Distinct().Count() == 3, "followers sample different distances");
         Check(samples[0] == FollowOverrides.SamplePosition(2, 1), "follow spacing is stable for the same pair");
+        Check(FollowController.ResolveGroupSpacing(2f, 2f, 2, 3, 0.5f) > 3.7f,
+            "fixed distance still separates three followers");
+        var firstSpacing = FollowController.ResolveGroupSpacing(2f, 5f, 0, 3, 0.99f);
+        var secondSpacing = FollowController.ResolveGroupSpacing(2f, 5f, 1, 3, 0f);
+        var thirdSpacing = FollowController.ResolveGroupSpacing(2f, 5f, 2, 3, 0.99f);
+        Check(firstSpacing >= 2f && secondSpacing - firstSpacing >= 0.89f && thirdSpacing <= 5f,
+            "wide range preserves spacing and respects both distance bounds");
         foreach (var sample in samples)
         {
             var spacing = 2f + 3f * sample.DistanceFraction;

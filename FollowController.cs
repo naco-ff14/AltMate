@@ -18,9 +18,20 @@ internal sealed class FollowController
     private Vector3 velocity;
     private long previousTick = -1;
 
+    internal static float ResolveGroupSpacing(float minimum, float maximum, int index, int count, float sample)
+    {
+        if (count <= 1)
+            return minimum + (maximum - minimum) * sample;
+
+        const float minimumGap = 0.9f;
+        var extra = MathF.Max(0f, maximum - minimum - (count - 1) * minimumGap);
+        return minimum + index * minimumGap + extra * (index + sample) / count;
+    }
+
     internal FollowDecision Update(Vector3 followerPosition, Vector3 leaderPosition,
         float leaderRotation, float spacing, long now = -1, bool nearby = false,
-        float lateralOffset = 0f, bool holdNearbyDistance = false)
+        float lateralOffset = 0f, bool holdNearbyDistance = false,
+        Vector3? trailTarget = null, float trailRemaining = 0f)
     {
         now = now < 0 ? Environment.TickCount64 : now;
         if (previousTick >= 0 && now > previousTick && now - previousTick <= 500)
@@ -47,9 +58,11 @@ internal sealed class FollowController
             var radial = followerPosition - leaderPosition;
             radial.Y = 0;
             var distance = radial.Length();
-            target = distance < 0.001f || (!holdNearbyDistance && distance <= spacing)
-                ? followerPosition : leaderPosition + radial / distance * spacing;
+            target = !holdNearbyDistance && distance <= spacing
+                ? followerPosition
+                : leaderPosition + (distance < 0.001f ? -leaderForward : radial / distance) * spacing;
         }
+        target = trailTarget ?? target;
         target.Y = followerPosition.Y;
 
         var offset = target - followerPosition;
@@ -58,10 +71,10 @@ internal sealed class FollowController
 
         if (moving)
         {
-            if (targetDistance <= DeadZoneRadius)
+            if (targetDistance <= (trailTarget.HasValue ? 0.20f : DeadZoneRadius))
                 moving = false;
         }
-        else if (targetDistance >= ResumeRadius)
+        else if (targetDistance >= (trailTarget.HasValue ? 0.25f : ResumeRadius))
         {
             moving = true;
         }
@@ -70,7 +83,7 @@ internal sealed class FollowController
             return new FollowDecision(false, target, Vector3.Zero, 0f, false, targetDistance);
 
         var catchUp = Math.Clamp(
-            (targetDistance - CatchUpStartDistance) /
+            (MathF.Max(targetDistance, trailRemaining) - CatchUpStartDistance) /
             (FullSpeedDistance - CatchUpStartDistance), 0f, 1f);
         var strength = 0.35f + catchUp * 0.65f;
         return new FollowDecision(true, target, offset, strength, catchUp > 0f, targetDistance);

@@ -1,11 +1,34 @@
 using System;
 using System.Numerics;
+using System.Linq;
 using Dalamud.Game.ClientState.Conditions;
 
 namespace AltMate;
 
 public sealed partial class CharacterLinkCoordinator
 {
+    private readonly DutyFollowTrail dutyFollowTrail = new();
+    private uint dutyFollowTrailTerritory;
+
+    private void ObserveDutyFollowTrail(LinkedCharacterState leader)
+    {
+        var territory = Plugin.ClientState.TerritoryType;
+        if (dutyFollowTrailTerritory != territory)
+            dutyFollowTrail.Reset();
+        dutyFollowTrailTerritory = territory;
+        if (!plugin.Configuration.AutoFollowEnabled || !IsInStableDutyTerritory() ||
+            !leader.InDuty || leader.TerritoryType != territory || leader.Mounted || leader.Flying ||
+            leader.PlayerObjectId == 0)
+        {
+            dutyFollowTrail.Reset();
+            return;
+        }
+
+        var leaderObject = Plugin.ObjectTable.PlayerObjects.FirstOrDefault(player =>
+            player.GameObjectId == leader.PlayerObjectId);
+        if (leaderObject is not null)
+            dutyFollowTrail.Observe(leaderObject.Position, Environment.TickCount64);
+    }
     private CombatAutomationPlan ResolveCombatPlan() => CombatAutomationPlan.Resolve(
         plugin.Configuration.UseBossModReborn, IsPluginLoaded("BossModReborn"), plugin.Configuration.BossModRole,
         plugin.Configuration.UseRotationSolverReborn,
@@ -116,12 +139,15 @@ public sealed partial class CharacterLinkCoordinator
     private FollowOverrides EffectiveFollow => FollowOverrides.Resolve(plugin.Configuration,
         Plugin.PlayerState.ContentId, plugin.Configuration.LinkLeaderContentId);
 
-    private bool HasOtherGroundFollower(LinkedCharacterState leader, DateTime now)
+    private (int Index, int Count) GetGroundFollowerOrder(LinkedCharacterState leader, DateTime now)
     {
         if (!plugin.Configuration.SpreadFollowers ||
             leader.InCombat || Plugin.Condition[ConditionFlag.InCombat])
-            return false;
+            return (0, 1);
 
+        var localId = Plugin.PlayerState.ContentId;
+        var index = 0;
+        var count = 1;
         foreach (var entry in peers)
         {
             var peer = entry.Value;
@@ -132,9 +158,11 @@ public sealed partial class CharacterLinkCoordinator
                 now - peer.ReceivedAtUtc > TimeSpan.FromSeconds(3))
                 continue;
 
-            return true;
+            count++;
+            if (peer.ContentId < localId)
+                index++;
         }
-        return false;
+        return (index, count);
     }
 
     private void ReleaseFollowMovement()
