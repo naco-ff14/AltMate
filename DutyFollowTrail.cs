@@ -8,6 +8,7 @@ internal sealed class DutyFollowTrail
 {
     private const float SampleDistance = 0.55f;
     private const float ArrivalDistance = 0.28f;
+    private const float HoldDistanceTolerance = 1f;
     private const int Capacity = 384;
     private readonly List<(Vector3 Position, float Distance)> points = new(Capacity);
     private int next = -1;
@@ -71,17 +72,20 @@ internal sealed class DutyFollowTrail
 
         var before = points[next - 1];
         var after = points[next];
+        var maximumHoldDistance = spacing + HoldDistanceTolerance;
+        var canHold = Vector3.DistanceSquared(follower, points[^1].Position) <=
+            maximumHoldDistance * maximumHoldDistance;
         if (limit <= before.Distance)
         {
-            if (limit <= 0f && Vector3.DistanceSquared(follower, points[^1].Position) > spacing * spacing)
-                target = points[0].Position;
-            return true;
+            // A nearby segment can project ahead of the spacing cutoff even when the
+            // follower is far to the side. Let normal catch-up handle that case.
+            return canHold;
         }
         var targetDistance = MathF.Min(limit, after.Distance);
         var waypoint = Vector3.Lerp(before.Position, after.Position,
             (targetDistance - before.Distance) / (after.Distance - before.Distance));
         if (targetDistance == limit && ReachedWaypoint(follower, before.Position, waypoint))
-            return true;
+            return canHold;
         target = waypoint;
         remaining = MathF.Max(0f, limit - targetDistance) + Vector3.Distance(follower, target);
         return true;

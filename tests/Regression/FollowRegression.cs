@@ -31,6 +31,12 @@ internal static class FollowRegression
         var justPastWaypoint = new Vector3(4, 0, 12.5f);
         Check(trail.TryGetTarget(justPastWaypoint, 2, out var hold, out _) && hold == justPastWaypoint,
             "passing the spacing waypoint never sends the follower backward");
+        var farFromTrail = new DutyFollowTrail();
+        farFromTrail.Observe(Vector3.Zero, 0);
+        farFromTrail.Observe(new Vector3(0, 0, 5), 500);
+        farFromTrail.Observe(new Vector3(0, 0, 8), 1000);
+        Check(!farFromTrail.TryGetTarget(new Vector3(37.4f, 0, 7), 4, out _, out _),
+            "projection beyond the spacing cutoff cannot stop a distant follower");
         trail.Observe(new Vector3(100, 0, 100), 1300);
         Check(!trail.TryGetTarget(corner, 2, out _, out _), "a teleport breaks the old trail");
         var catchingUp = new FollowController();
