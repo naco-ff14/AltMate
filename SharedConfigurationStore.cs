@@ -314,6 +314,7 @@ internal sealed class SharedConfigurationStore : IDisposable
         target.AutoAcceptPartyInviteEnabled = incoming.AutoAcceptPartyInviteEnabled;
         target.PauseLinkInCombat = incoming.PauseLinkInCombat;
         target.FollowStartDistance = incoming.FollowStartDistance;
+        target.FollowMaxDistance = incoming.FollowMaxDistance;
         target.FollowNearby = incoming.FollowNearby;
         target.SpreadFollowers = incoming.SpreadFollowers;
         target.PreferBossModFollow = incoming.PreferBossModFollow;
@@ -367,6 +368,7 @@ internal sealed class SharedConfigurationStore : IDisposable
         if (current.AutoAcceptPartyInviteEnabled != baseline.AutoAcceptPartyInviteEnabled) target.AutoAcceptPartyInviteEnabled = current.AutoAcceptPartyInviteEnabled;
         if (current.PauseLinkInCombat != baseline.PauseLinkInCombat) target.PauseLinkInCombat = current.PauseLinkInCombat;
         if (Math.Abs(current.FollowStartDistance - baseline.FollowStartDistance) > 0.001f) target.FollowStartDistance = current.FollowStartDistance;
+        if (current.FollowMaxDistance != baseline.FollowMaxDistance) target.FollowMaxDistance = current.FollowMaxDistance;
         MergeOverrideChanges(target.CharacterFollowOverrides, current.CharacterFollowOverrides, baseline.CharacterFollowOverrides);
         MergeOverrideChanges(target.PairFollowOverrides, current.PairFollowOverrides, baseline.PairFollowOverrides);
         if (current.FollowNearby != baseline.FollowNearby) target.FollowNearby = current.FollowNearby;

@@ -2486,7 +2486,11 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             }
         }
 
-        var spacing = EffectiveFollow.Distance ?? 5f;
+        var followSettings = EffectiveFollow;
+        var minSpacing = followSettings.Distance ?? 5f;
+        var maxSpacing = followSettings.MaxDistance ?? minSpacing;
+        var positionSample = FollowOverrides.SamplePosition(Plugin.PlayerState.ContentId, leader.ContentId);
+        var spacing = minSpacing + (maxSpacing - minSpacing) * positionSample.DistanceFraction;
         if (!leader.Flying || !Plugin.Condition[ConditionFlag.Mounted] || Plugin.Condition[ConditionFlag.InFlight])
             takeoffAttempts = 0;
         if (plugin.Configuration.AutoFollowEnabled && Plugin.Condition[ConditionFlag.Mounted] &&
@@ -2524,13 +2528,15 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             var leaderRotation = leader.Protocol >= CurrentProtocol
                 ? leader.Rotation
                 : leaderObject.Rotation;
-            var formationSlot = GetFollowFormationSlot(leader, now, out var formationAnchor);
+            var spreadFollowers = HasOtherGroundFollower(leader, now);
+            var useAltMateFollow = spreadFollowers || maxSpacing > minSpacing;
             var followNearby = plugin.Configuration.FollowNearby;
-            if (formationSlot >= 0)
+            if (useAltMateFollow)
                 StopBmrFollow();
             var follow = followController.Update(local.Position, leaderObject.Position,
                 leaderRotation, spacing, nearby: plugin.Configuration.FollowNearby,
-                formationSlot: formationSlot, formationAnchor: formationAnchor);
+                lateralOffset: spreadFollowers ? positionSample.LateralOffset : 0f,
+                holdNearbyDistance: spreadFollowers && maxSpacing > minSpacing);
             followState.Enter(follow.IsCatchingUp ? FollowState.CatchUp : FollowState.Following);
             if (!follow.ShouldMove) StopBmrFollow();
             if (follow.ShouldMove &&
@@ -2539,7 +2545,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 smoothFollow.Stop();
                 LastAction = $"vnavmeshで追従復帰中（{distance:0.0}m）";
             }
-            else if (follow.ShouldMove && formationSlot < 0 && TryStartBmrFollow(leader, now))
+            else if (follow.ShouldMove && !useAltMateFollow && TryStartBmrFollow(leader, now))
             {
                 smoothFollow.Stop();
                 LastAction = "BMRで追従中";
@@ -2547,7 +2553,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             else if (follow.ShouldMove)
             {
                 smoothFollow.Follow(follow.Direction, follow.Strength);
-                LastAction = formationSlot >= 0
+                LastAction = spreadFollowers
                     ? $"他のフォロワーと間隔を取って追従中（{distance:0.0}m）"
                     : followNearby
                     ? $"リーダーの近くへ移動中（{distance:0.0}m）"
@@ -2562,7 +2568,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 followState.ResetProgress();
                 LastAction = leader.Mounted
                     ? $"相乗りを再試行待ち（{distance:0.0}m）"
-                    : formationSlot >= 0
+                    : spreadFollowers
                         ? $"フォロワーごとの位置で待機（{distance:0.0}m）"
                     : followNearby
                         ? $"指定距離内で待機（{distance:0.0}m）"

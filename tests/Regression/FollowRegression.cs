@@ -18,22 +18,24 @@ internal static class FollowRegression
         Check(!near.Update(new Vector3(2, 0, 0), Vector3.Zero, 3, 5, 100, true).ShouldMove, "leader turning does not circle");
         var approach = near.Update(new Vector3(10, 0, 0), Vector3.Zero, 0, 5, 200, true);
         Check(approach.ShouldMove && approach.Target == new Vector3(5, 0, 0), "nearby approaches nearest boundary");
-        var formation = new FollowController();
-        Check(formation.Update(Vector3.Zero, Vector3.Zero, 0, 5, 0, formationSlot: 0).Target ==
-            new Vector3(0, 0, -5), "first follower keeps the rear target");
-        Check(formation.Update(Vector3.Zero, Vector3.Zero, 0, 5, 100, formationSlot: 1).Target ==
-            new Vector3(-1.4f, 0, -5), "second follower moves to one side");
-        Check(formation.Update(Vector3.Zero, Vector3.Zero, 0, 5, 200, formationSlot: 2).Target ==
-            new Vector3(1.4f, 0, -5), "third follower moves to the other side");
-        Check(formation.Update(Vector3.Zero, Vector3.Zero, 0, 5, 300, formationSlot: 3).Target ==
-            new Vector3(0, 0, -6.4f), "fourth follower moves to the next row");
+        var samples = new[] { 2UL, 3UL, 4UL }.Select(id => FollowOverrides.SamplePosition(id, 1)).ToArray();
+        Check(samples.Select(x => x.DistanceFraction).Distinct().Count() == 3, "followers sample different distances");
+        Check(samples[0] == FollowOverrides.SamplePosition(2, 1), "follow spacing is stable for the same pair");
+        foreach (var sample in samples)
+        {
+            var spacing = 2f + 3f * sample.DistanceFraction;
+            Check(spacing >= 2f && spacing <= 5f && MathF.Abs(sample.LateralOffset) <= 0.4f,
+                "sample stays within the requested distance and compact width");
+            var target = new FollowController().Update(Vector3.Zero, Vector3.Zero, 0, spacing, 0,
+                lateralOffset: sample.LateralOffset).Target;
+            Check(MathF.Abs(target.Length() - spacing) < 0.001f && target.Z < 0,
+                "rear offset preserves follow distance");
+        }
         var piledUp = new Vector3(0, 0, 2);
-        var nearbyCenter = new FollowController().Update(piledUp, Vector3.Zero, 0, 2, 0, true, 0);
-        var nearbySide = new FollowController().Update(piledUp, Vector3.Zero, 0, 2, 0, true, 1, piledUp);
-        var turned = new FollowController().Update(piledUp, Vector3.Zero, MathF.PI, 2, 0, true, 1, piledUp);
-        Check(!nearbyCenter.ShouldMove && nearbySide.ShouldMove &&
-            nearbySide.Target.X < -1f && nearbySide.Target.Z > 0 && nearbySide.Target == turned.Target,
-            "nearby followers separate on the approach side regardless of leader facing");
+        var nearby = new FollowController().Update(piledUp, Vector3.Zero, MathF.PI, 3, 0,
+            nearby: true, lateralOffset: 0.4f, holdNearbyDistance: true);
+        Check(nearby.ShouldMove && nearby.Target == new Vector3(0, 0, 3),
+            "nearby distance separates followers on their approach side without lateral movement");
         foreach (var dc in new[] { "Elemental", "Gaia", "Mana", "Meteor", "Dynamis", "Chaos", "Light", "Aether", "Primal", "Crystal" })
         {
             var types = Enumerable.Range(1, 30).Select(w => HousingPurchaseTypes.Resolve(dc, w)).ToArray();
@@ -109,6 +111,10 @@ internal static class FollowRegression
         Check(FollowOverrides.Resolve(config, 2, 1).Recovery == false, "unset pair field inherits character");
         Check(FollowOverrides.Resolve(config, 2, 3).Distance == 6, "other leader uses character defaults");
         Check(FollowOverrides.Resolve(config, 4, 1).Distance == 8, "other character uses global defaults");
+        Check(FollowOverrides.Resolve(config, 4, 1).MaxDistance == 8, "legacy distance remains fixed");
+        config.FollowMaxDistance = 11;
+        Check(FollowOverrides.Resolve(config, 4, 1).MaxDistance == 11, "global maximum is retained");
+        Check(FollowOverrides.Resolve(config, 2, 1).MaxDistance == 3, "legacy pair distance stays fixed");
         Console.WriteLine("PASS: follow timing, progress/divergence, transition priority, delayed Aethernet, prediction.");
     }
 }

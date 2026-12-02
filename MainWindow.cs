@@ -1780,8 +1780,8 @@ public sealed partial class MainWindow : Window
                 plugin.Configuration.Save();
                 plugin.CharacterLink.SettingsChanged();
             }
-            ImGui.TextDisabled(Loc.L("近くまで寄る：指定距離内で停止。複数人の位置ずらしが有効なときは、各自の位置で停止します。",
-                "Nearby: stop within the follow distance. With follower spacing active, stop at assigned positions."));
+            ImGui.TextDisabled(Loc.L("近くまで寄る：接近した側で停止。複数人なら距離をずらせます。",
+                "Nearby: stop on the approach side. Multiple followers can use different distances."));
             var spreadFollowers = plugin.Configuration.SpreadFollowers;
             if (ImGui.Checkbox(Loc.L("複数のフォロワーの位置をずらす", "Spread out multiple followers"), ref spreadFollowers))
             {
@@ -1792,14 +1792,17 @@ public sealed partial class MainWindow : Window
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip(Loc.L("非戦闘時の地上追従で、複数のフォロワーがそれぞれ別の位置に移動します。",
                     "On the ground outside combat, multiple followers move to separate positions."));
-            var followDistance = plugin.Configuration.FollowStartDistance;
-            ImGui.SetNextItemWidth(220 * ImGuiHelpers.GlobalScale);
-            if (ImGui.SliderFloat(Loc.T("FollowDistance"), ref followDistance, 1f, 15f, "%.1f m"))
+            var followDistance = Math.Clamp(plugin.Configuration.FollowStartDistance, 1f, 15f);
+            var maxFollowDistance = Math.Clamp(plugin.Configuration.FollowMaxDistance ?? followDistance, followDistance, 15f);
+            if (DrawFollowDistanceRange(ref followDistance, ref maxFollowDistance))
             {
                 plugin.Configuration.FollowStartDistance = followDistance;
+                plugin.Configuration.FollowMaxDistance = maxFollowDistance;
                 plugin.Configuration.Save();
                 plugin.CharacterLink.SettingsChanged();
             }
+            ImGui.TextDisabled(Loc.L("キャラごとに範囲内で距離が決まります。同じ値なら固定です。",
+                "Each follower gets a distance within the range. Equal values keep it fixed."));
             ImGui.TextDisabled($"追従状態: {plugin.CharacterLink.FollowStatus}");
             var preferBmrFollow = plugin.Configuration.PreferBossModFollow;
             if (ImGui.Checkbox(Loc.L("通常追従にBMRを優先（停止時はvnavmeshへ復旧）", "Prefer BMR follow with vnavmesh recovery"), ref preferBmrFollow))

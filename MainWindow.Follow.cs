@@ -1,9 +1,23 @@
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Utility;
 
 namespace AltMate;
 
 public sealed partial class MainWindow
 {
+    private static bool DrawFollowDistanceRange(ref float minimum, ref float maximum)
+    {
+        ImGui.SetNextItemWidth(220 * ImGuiHelpers.GlobalScale);
+        var changed = ImGui.SliderFloat(Loc.L("最小追従距離", "Minimum follow distance"),
+            ref minimum, 1f, 15f, "%.1f m");
+        if (minimum > maximum) maximum = minimum;
+        ImGui.SetNextItemWidth(220 * ImGuiHelpers.GlobalScale);
+        changed |= ImGui.SliderFloat(Loc.L("最大追従距離", "Maximum follow distance"),
+            ref maximum, 1f, 15f, "%.1f m");
+        if (maximum < minimum) minimum = maximum;
+        return changed;
+    }
+
     private void DrawFollowOverrides()
     {
         if (!ImGui.CollapsingHeader(Loc.L("キャラクター・ペア別の追従設定", "Character / pair follow overrides"))) return;
@@ -40,8 +54,13 @@ public sealed partial class MainWindow
         {
             var resolved = FollowOverrides.Resolve(config, id, pairScope ? leader : 0);
             var distance = resolved.Distance ?? 5f;
-            if (ImGui.SliderFloat(Loc.L("追従距離", "Follow distance"), ref distance, 1, 15, "%.1f m"))
-            { profile.Distance = distance; changed = true; }
+            var maximum = resolved.MaxDistance ?? distance;
+            if (DrawFollowDistanceRange(ref distance, ref maximum))
+            {
+                profile.Distance = distance;
+                profile.MaxDistance = maximum;
+                changed = true;
+            }
             var bmr = resolved.PreferBossMod == true;
             if (ImGui.Checkbox(Loc.L("BMRを優先", "Prefer BMR"), ref bmr))
             { profile.PreferBossMod = bmr; changed = true; }
