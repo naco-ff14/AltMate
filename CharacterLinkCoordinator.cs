@@ -2365,9 +2365,13 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             LastAction = CombatStatus;
             return;
         }
+        var keepCombatRange = plugin.Configuration.KeepCombatRangeEnabled &&
+            (leader.InCombat || Plugin.Condition[ConditionFlag.InCombat]);
+        if (UpdateCombatRangeApproach(keepCombatRange))
+            return;
         if (combatAutomationActive)
         {
-            if (UpdateCombatFollowRecovery(leader, now)) return;
+            if (UpdateCombatFollowRecovery(now, keepCombatRange)) return;
             // BMR/RSRの戦闘連携中は移動入力の所有権を戦闘AIへ完全に渡す。
             // AltMateのSmoothFollowやvnavmeshを残すと、AIの位置取りを上書きする。
             followController.Reset();

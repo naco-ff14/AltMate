@@ -327,6 +327,7 @@ internal sealed class SharedConfigurationStore : IDisposable
         target.AutoTankStanceEnabled = incoming.AutoTankStanceEnabled;
         target.FollowerBmrAutoOnLinkStart = incoming.FollowerBmrAutoOnLinkStart;
         target.AutoBarrierLeaderEnabled = incoming.AutoBarrierLeaderEnabled;
+        target.KeepCombatRangeEnabled = incoming.KeepCombatRangeEnabled;
         target.BossModRole = incoming.BossModRole;
         target.UseBossModReborn = incoming.UseBossModReborn;
         target.UseRotationSolverReborn = incoming.UseRotationSolverReborn;
@@ -384,6 +385,7 @@ internal sealed class SharedConfigurationStore : IDisposable
         if (current.AutoTankStanceEnabled != baseline.AutoTankStanceEnabled) target.AutoTankStanceEnabled = current.AutoTankStanceEnabled;
         if (current.FollowerBmrAutoOnLinkStart != baseline.FollowerBmrAutoOnLinkStart) target.FollowerBmrAutoOnLinkStart = current.FollowerBmrAutoOnLinkStart;
         if (current.AutoBarrierLeaderEnabled != baseline.AutoBarrierLeaderEnabled) target.AutoBarrierLeaderEnabled = current.AutoBarrierLeaderEnabled;
+        if (current.KeepCombatRangeEnabled != baseline.KeepCombatRangeEnabled) target.KeepCombatRangeEnabled = current.KeepCombatRangeEnabled;
         if (current.BossModRole != baseline.BossModRole) target.BossModRole = current.BossModRole;
         if (current.UseBossModReborn != baseline.UseBossModReborn) target.UseBossModReborn = current.UseBossModReborn;
         if (current.UseRotationSolverReborn != baseline.UseRotationSolverReborn) target.UseRotationSolverReborn = current.UseRotationSolverReborn;

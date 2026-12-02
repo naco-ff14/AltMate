@@ -64,8 +64,44 @@ public sealed partial class CharacterLinkCoordinator
 
     private bool combatRecovery;
     private long combatRecoveryStartedAt;
+    private const float CombatRangeStart = 27f;
+    private const float CombatRangeStop = 23f;
+    private bool closingCombatRange;
 
-    private bool UpdateCombatFollowRecovery(LinkedCharacterState leader, DateTime now)
+    private bool UpdateCombatRangeApproach(bool enabled)
+    {
+        if (!enabled || combatBmrActive || combatRecovery)
+        {
+            closingCombatRange = false;
+            return false;
+        }
+
+        ReleaseFollowMovement();
+        if (Plugin.ObjectTable.LocalPlayer is not { } local || !TryGetLeaderObject(out _, out var target))
+            return true;
+
+        var direction = target.Position - local.Position;
+        var threshold = closingCombatRange ? CombatRangeStop : CombatRangeStart;
+        if (direction.LengthSquared() <= threshold * threshold)
+        {
+            closingCombatRange = false;
+            LastAction = "戦闘中・回復が届く距離で待機";
+            return true;
+        }
+
+        closingCombatRange = true;
+        if (IsBlocked() || Plugin.Condition.Any(ConditionFlag.Mounted, ConditionFlag.RidingPillion))
+        {
+            LastAction = "回復範囲へ接近できる状態を待機中";
+            return true;
+        }
+
+        smoothFollow.Follow(direction);
+        LastAction = "回復が届く距離までリーダーに接近中";
+        return true;
+    }
+
+    private bool UpdateCombatFollowRecovery(DateTime now, bool keepCombatRange)
     {
         if (!combatBmrActive && !combatRecovery) return false;
         smoothFollow.Stop();
@@ -77,14 +113,16 @@ public sealed partial class CharacterLinkCoordinator
         }
         var distance = Vector3.Distance(local.Position, target.Position);
         var tick = Environment.TickCount64;
-        if (Plugin.Condition[ConditionFlag.Casting] || Plugin.Condition[ConditionFlag.Casting87])
+        if (IsBlocked())
         {
             StopVnavRecovery();
             followState.ResetProgress();
             return true;
         }
         // Close-range positioning belongs to combat AI; only recover a separated follower.
-        if (combatRecovery && (distance <= 20f || tick - combatRecoveryStartedAt >= 15000))
+        var stopDistance = keepCombatRange ? CombatRangeStop : 20f;
+        var startDistance = keepCombatRange ? CombatRangeStart : 20f;
+        if (combatRecovery && (distance <= stopDistance || tick - combatRecoveryStartedAt >= 15000))
         {
             StopVnavRecovery();
             combatRecovery = false;
@@ -94,13 +132,13 @@ public sealed partial class CharacterLinkCoordinator
                 combatBmrActive = Plugin.CommandManager.ProcessCommand("/bmrai on");
             return true;
         }
-        if (!combatRecovery && (distance <= 20f || EffectiveFollow.Recovery != true ||
+        if (!combatRecovery && (distance <= startDistance || (!keepCombatRange && EffectiveFollow.Recovery != true) ||
             !IsVnavmeshLoaded || tick < backendRetryAt))
         {
             followState.ResetProgress();
             return true;
         }
-        if (!combatRecovery && followState.NeedsRecovery(local.Position, distance, tick))
+        if (!combatRecovery && (keepCombatRange || followState.NeedsRecovery(local.Position, distance, tick)))
         {
             if (!Plugin.CommandManager.ProcessCommand("/bmrai off")) return true;
             combatBmrActive = false;
@@ -110,8 +148,10 @@ public sealed partial class CharacterLinkCoordinator
         if (combatRecovery)
         {
             followState.Enter(FollowState.Recovery);
-            RequestVnavRecovery(target.Position, 18f, now);
-            LastAction = "BMRの移動停滞を検出・vnavmeshで戦闘位置へ復帰中";
+            RequestVnavRecovery(target.Position, stopDistance - 2f, now);
+            LastAction = keepCombatRange
+                ? "vnavmeshで回復が届く距離まで接近中"
+                : "BMRの移動停滞を検出・vnavmeshで戦闘位置へ復帰中";
         }
         return true;
     }

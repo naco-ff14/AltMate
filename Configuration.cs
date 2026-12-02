@@ -46,6 +46,7 @@ public sealed class Configuration : IPluginConfiguration
     public bool AutoTankStanceEnabled { get; set; }
     public bool FollowerBmrAutoOnLinkStart { get; set; }
     public bool AutoBarrierLeaderEnabled { get; set; } = true;
+    public bool KeepCombatRangeEnabled { get; set; }
     public bool UseBossModReborn { get; set; } = true;
     public bool SyncBmrControls { get; set; }
     public bool BmrRoleDodgeEnabled { get; set; }

@@ -2048,6 +2048,14 @@ public sealed partial class MainWindow : Window
                 plugin.CharacterLink.SettingsChanged();
             }
             var autoBarrier = plugin.Configuration.AutoBarrierLeaderEnabled;
+            var keepCombatRange = plugin.Configuration.KeepCombatRangeEnabled;
+            if (ImGui.Checkbox(Loc.L("戦闘中に離れすぎたらリーダーへ近づく",
+                    "Approach the leader when too far away in combat"), ref keepCombatRange))
+            {
+                plugin.Configuration.KeepCombatRangeEnabled = keepCombatRange;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
             if (ImGui.Checkbox(Loc.L("非戦闘中、PTを組んでいなくてもリーダーへバリアを維持",
                     "Keep a barrier on the leader out of combat, even without a party"), ref autoBarrier))
             {
