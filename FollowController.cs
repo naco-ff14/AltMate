@@ -14,6 +14,7 @@ internal sealed class FollowController
     private const float CatchUpStartDistance = 3.0f;
     private const float FullSpeedDistance = 10.0f;
     private bool moving;
+    private bool catchingUpToLeader;
     private Vector3 previousLeader;
     private Vector3 velocity;
     private long previousTick = -1;
@@ -53,14 +54,16 @@ internal sealed class FollowController
         var leaderRight = new Vector3(leaderForward.Z, 0f, -leaderForward.X);
         var rearDistance = MathF.Sqrt(spacing * spacing - lateralOffset * lateralOffset);
         var target = leaderPosition - leaderForward * rearDistance + leaderRight * lateralOffset + velocity * 0.12f;
-        if (nearby)
+        var radial = followerPosition - leaderPosition;
+        radial.Y = 0;
+        var leaderDistance = radial.Length();
+        catchingUpToLeader = !trailTarget.HasValue &&
+            leaderDistance > spacing + (catchingUpToLeader ? 1f : CatchUpStartDistance);
+        if (nearby || catchingUpToLeader)
         {
-            var radial = followerPosition - leaderPosition;
-            radial.Y = 0;
-            var distance = radial.Length();
-            target = !holdNearbyDistance && distance <= spacing
+            target = !holdNearbyDistance && leaderDistance <= spacing
                 ? followerPosition
-                : leaderPosition + (distance < 0.001f ? -leaderForward : radial / distance) * spacing;
+                : leaderPosition + (leaderDistance < 0.001f ? -leaderForward : radial / leaderDistance) * spacing;
         }
         target = trailTarget ?? target;
         target.Y = followerPosition.Y;
@@ -92,6 +95,7 @@ internal sealed class FollowController
     internal void Reset()
     {
         moving = false;
+        catchingUpToLeader = false;
         velocity = Vector3.Zero;
         previousTick = -1;
     }

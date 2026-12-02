@@ -22,8 +22,23 @@ internal static class FollowRegression
             corner == new Vector3(0, 0, 4), "duty trail reaches the corner before turning");
         Check(trail.TryGetTarget(corner, 2, out var afterCorner, out _) &&
             afterCorner == new Vector3(2, 0, 4), "duty trail preserves spacing along the route");
-        trail.Observe(new Vector3(100, 0, 100), 1100);
+        trail.Observe(new Vector3(4, 0, 6), 1050, inCombat: true);
+        trail.Observe(new Vector3(4, 0, 10), 1100);
+        Check(!trail.TryGetTarget(corner, 2, out _, out _), "combat clears the previous trail and waypoint");
+        trail.Observe(new Vector3(4, 0, 14), 1200);
+        Check(trail.TryGetTarget(new Vector3(4, 0, 9), 2, out var resumed, out _) &&
+            resumed == new Vector3(4, 0, 12), "post-combat follow only uses new samples");
+        var justPastWaypoint = new Vector3(4, 0, 12.5f);
+        Check(trail.TryGetTarget(justPastWaypoint, 2, out var hold, out _) && hold == justPastWaypoint,
+            "passing the spacing waypoint never sends the follower backward");
+        trail.Observe(new Vector3(100, 0, 100), 1300);
         Check(!trail.TryGetTarget(corner, 2, out _, out _), "a teleport breaks the old trail");
+        var catchingUp = new FollowController();
+        var farBehind = new Vector3(0, 0, -12);
+        var towardLeader = catchingUp.Update(farBehind, Vector3.Zero, 0, 5, 0);
+        var leaderTurned = catchingUp.Update(farBehind, Vector3.Zero, MathF.PI, 5, 100);
+        Check(towardLeader.Target == leaderTurned.Target && leaderTurned.Direction.Z > 0,
+            "leader facing does not swing the catch-up target");
         Check(!near.Update(new Vector3(2, 0, 0), Vector3.Zero, 0, 5, 0, true).ShouldMove, "nearby holds position");
         Check(!near.Update(new Vector3(2, 0, 0), Vector3.Zero, 3, 5, 100, true).ShouldMove, "leader turning does not circle");
         var approach = near.Update(new Vector3(10, 0, 0), Vector3.Zero, 0, 5, 200, true);

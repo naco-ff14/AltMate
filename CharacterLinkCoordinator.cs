@@ -553,6 +553,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             ResetDutyExitSync();
         if (!TryGetLeader(out var leader, out _))
         {
+            dutyFollowTrail.Reset();
             ReleaseFollowMovement();
             StopCombatAutomation();
             UpdateBmrRoleDodge(false);
@@ -2577,20 +2578,20 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             var spreadFollowers = followerCount > 1;
             var groundSpacing = FollowController.ResolveGroupSpacing(minSpacing, maxSpacing,
                 followerIndex, followerCount, positionSample.DistanceFraction);
-            var onDutyTrail = IsInStableDutyTerritory() && leader.InDuty && leader.PlayerObjectId != 0 &&
+            var useDutyTrail = IsInStableDutyTerritory() && leader.InDuty && leader.PlayerObjectId != 0 &&
                 !Plugin.Condition[ConditionFlag.Mounted] && !leader.Mounted;
             var trailTarget = local.Position;
             var trailRemaining = 0f;
-            if (onDutyTrail)
-                onDutyTrail = dutyFollowTrail.TryGetTarget(local.Position, groundSpacing, out trailTarget, out trailRemaining);
-            var useAltMateFollow = onDutyTrail || spreadFollowers || maxSpacing > minSpacing;
-            var followNearby = plugin.Configuration.FollowNearby;
+            var onDutyTrail = useDutyTrail &&
+                dutyFollowTrail.TryGetTarget(local.Position, groundSpacing, out trailTarget, out trailRemaining);
+            var useAltMateFollow = useDutyTrail || spreadFollowers || maxSpacing > minSpacing;
+            var followNearby = useDutyTrail || plugin.Configuration.FollowNearby;
             if (useAltMateFollow)
                 StopBmrFollow();
             var follow = followController.Update(local.Position, leaderObject.Position,
-                leaderRotation, groundSpacing, nearby: plugin.Configuration.FollowNearby,
+                leaderRotation, groundSpacing, nearby: followNearby,
                 lateralOffset: spreadFollowers ? positionSample.LateralOffset : 0f,
-                holdNearbyDistance: spreadFollowers,
+                holdNearbyDistance: spreadFollowers && !useDutyTrail,
                 trailTarget: onDutyTrail ? trailTarget : null, trailRemaining: trailRemaining);
             followState.Enter(follow.IsCatchingUp ? FollowState.CatchUp : FollowState.Following);
             if (!follow.ShouldMove) StopBmrFollow();

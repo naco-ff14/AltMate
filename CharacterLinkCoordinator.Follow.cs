@@ -24,10 +24,11 @@ public sealed partial class CharacterLinkCoordinator
             return;
         }
 
+        var inCombat = leader.InCombat || Plugin.Condition[ConditionFlag.InCombat];
         var leaderObject = Plugin.ObjectTable.PlayerObjects.FirstOrDefault(player =>
             player.GameObjectId == leader.PlayerObjectId);
-        if (leaderObject is not null)
-            dutyFollowTrail.Observe(leaderObject.Position, Environment.TickCount64);
+        if (leaderObject is not null || inCombat)
+            dutyFollowTrail.Observe(leaderObject?.Position ?? default, Environment.TickCount64, inCombat);
     }
     private CombatAutomationPlan ResolveCombatPlan() => CombatAutomationPlan.Resolve(
         plugin.Configuration.UseBossModReborn, IsPluginLoaded("BossModReborn"), plugin.Configuration.BossModRole,

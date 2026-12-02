@@ -13,8 +13,13 @@ internal sealed class DutyFollowTrail
     private int next = -1;
     private long lastSeen;
 
-    internal void Observe(Vector3 position, long now)
+    internal void Observe(Vector3 position, long now, bool inCombat = false)
     {
+        if (inCombat)
+        {
+            Reset();
+            return;
+        }
         if (points.Count > 0 && now - lastSeen > 1500)
             Reset();
         lastSeen = now;
@@ -61,7 +66,7 @@ internal sealed class DutyFollowTrail
 
         var limit = points[^1].Distance - spacing;
         while (next < points.Count - 1 && points[next].Distance <= limit &&
-               Vector3.DistanceSquared(follower, points[next].Position) <= ArrivalDistance * ArrivalDistance)
+               ReachedWaypoint(follower, points[next - 1].Position, points[next].Position))
             next++;
 
         var before = points[next - 1];
@@ -73,10 +78,28 @@ internal sealed class DutyFollowTrail
             return true;
         }
         var targetDistance = MathF.Min(limit, after.Distance);
-        target = Vector3.Lerp(before.Position, after.Position,
+        var waypoint = Vector3.Lerp(before.Position, after.Position,
             (targetDistance - before.Distance) / (after.Distance - before.Distance));
+        if (targetDistance == limit && ReachedWaypoint(follower, before.Position, waypoint))
+            return true;
+        target = waypoint;
         remaining = MathF.Max(0f, limit - targetDistance) + Vector3.Distance(follower, target);
         return true;
+    }
+
+    private static bool ReachedWaypoint(Vector3 follower, Vector3 start, Vector3 waypoint)
+    {
+        var offset = follower - waypoint;
+        if (offset.LengthSquared() <= ArrivalDistance * ArrivalDistance)
+            return true;
+
+        // Forward overshoot on the same segment should not produce a reverse input.
+        var segment = waypoint - start;
+        if (segment.LengthSquared() < 0.0001f || offset.LengthSquared() > 1f)
+            return false;
+        var direction = Vector3.Normalize(segment);
+        var ahead = Vector3.Dot(offset, direction);
+        return ahead > 0f && (offset - ahead * direction).LengthSquared() <= ArrivalDistance * ArrivalDistance;
     }
 
     internal void Reset()
