@@ -39,6 +39,10 @@ public sealed class Configuration : IPluginConfiguration
     public bool VnavmeshStuckRecoveryEnabled { get; set; } = true;
     public bool SyncLeaderInteractionEnabled { get; set; }
     public bool CombatLinkEnabled { get; set; }
+    public bool AutoLimitBreakEnabled { get; set; }
+    public ulong LimitBreakCharacterId { get; set; }
+    public bool AutoTankStanceEnabled { get; set; }
+    public bool FollowerBmrAutoOnLinkStart { get; set; }
     public bool AutoBarrierLeaderEnabled { get; set; } = true;
     public bool UseBossModReborn { get; set; } = true;
     public bool SyncBmrControls { get; set; }

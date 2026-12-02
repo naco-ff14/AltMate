@@ -13,12 +13,52 @@ public sealed partial class CharacterLinkCoordinator
     private bool bmrAiEnabled;
     private long nextBmrSyncAt;
     private (ulong Leader, string? Preset, bool Disabled)? lastBmrPreset;
+    private bool followerBmrStartupAttempted;
+    private bool captureLeaderPresetAfterStartup;
+    internal string FollowerBmrStartupStatus { get; private set; } = "";
     public string BmrSettingStatus { get; private set; } = "BMRの既存設定を尊重";
     public string BmrAiControlStatus { get; private set; } = "";
 
     private bool CanSyncBmr => plugin.Configuration.SyncBmrControls &&
         plugin.Configuration.LinkEnabled && !runtimeStopped &&
         IsPluginLoaded("BossModReborn") && !IsPluginLoaded("BossMod");
+
+    private void ResetFollowerBmrStartup()
+    {
+        followerBmrStartupAttempted = false;
+        captureLeaderPresetAfterStartup = false;
+        FollowerBmrStartupStatus = "";
+    }
+
+    private void UpdateFollowerBmrStartup()
+    {
+        if (!plugin.Configuration.FollowerBmrAutoOnLinkStart)
+        {
+            ResetFollowerBmrStartup();
+            return;
+        }
+        if (followerBmrStartupAttempted || IsBlocked()) return;
+        followerBmrStartupAttempted = true;
+        if (!IsPluginLoaded("BossModReborn") || IsPluginLoaded("BossMod"))
+        {
+            FollowerBmrStartupStatus = Loc.L("BossMod Rebornの接続を確認してください。", "Check the BossMod Reborn connection.");
+            return;
+        }
+        try
+        {
+            var applied = Plugin.PluginInterface
+                .GetIpcSubscriber<string, bool>("BossMod.Presets.SetActive").InvokeFunc("Auto");
+            captureLeaderPresetAfterStartup = applied && CanSyncBmr;
+            FollowerBmrStartupStatus = applied
+                ? Loc.L("BMRプリセットをAutoに切り替えました。", "Switched the BMR preset to Auto.")
+                : Loc.L("BMRにAutoプリセットが見つかりません。", "The Auto preset was not found in BMR.");
+        }
+        catch (Exception exception)
+        {
+            Plugin.Log.Verbose(exception, "BMRのAutoプリセットを適用できませんでした。");
+            FollowerBmrStartupStatus = Loc.L("BMRのAutoプリセットを適用できませんでした。", "Could not apply the BMR Auto preset.");
+        }
+    }
 
     internal void SetLinkedBmrAi(bool enabled)
     {
@@ -83,6 +123,11 @@ public sealed partial class CharacterLinkCoordinator
         }
         if (!leader.BmrPresetKnown) { lastBmrPreset = null; return; }
         var desired = (leader.ContentId, leader.BmrPreset, leader.BmrForceDisabled);
+        if (captureLeaderPresetAfterStartup)
+        {
+            captureLeaderPresetAfterStartup = false;
+            lastBmrPreset = desired;
+        }
         if (lastBmrPreset == desired) return;
         lastBmrPreset = desired;
         try

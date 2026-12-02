@@ -209,6 +209,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
     public void EmergencyStop()
     {
         runtimeStopped = true;
+        ResetFollowerBmrStartup();
         ResetDutyExitSync();
         StopBmrFollow();
         followController.Reset();
@@ -525,9 +526,12 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         }
 
         UpdateNearbyTreasure(now);
+        UpdateLimitBreak(now);
+        UpdateTankStance(now);
 
         if (!plugin.Configuration.LinkEnabled || runtimeStopped || IsLeader)
         {
+            ResetFollowerBmrStartup();
             UpdateBmrRoleDodge(false);
             ResetDutyExitSync();
             ddPullWaiting = false;
@@ -568,6 +572,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             UpdateBmrRoleDodge(false);
             return;
         }
+        UpdateFollowerBmrStartup();
         SyncLeaderBmrControls(leader);
         UpdateBmrRoleDodge(inStableDutyTerritory && leader.InDuty &&
             leader.TerritoryType == Plugin.ClientState.TerritoryType, leader);
@@ -619,6 +624,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             {
                 case "stop":
                     runtimeStopped = true;
+                    ResetFollowerBmrStartup();
                     ResetDutyExitSync();
                     StopBmrFollow();
                     StopCombatAutomation();
@@ -2218,6 +2224,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
     {
         var leaderId = plugin.Configuration.LinkLeaderContentId;
         if (observedLeaderId == leaderId) return;
+        ResetFollowerBmrStartup();
         ReleaseFollowMovement();
         ClearCrossWorldAutomation();
         lastBmrPreset = null;
@@ -2517,13 +2524,13 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             var leaderRotation = leader.Protocol >= CurrentProtocol
                 ? leader.Rotation
                 : leaderObject.Rotation;
-            var formationSlot = GetFollowFormationSlot(leader, now);
-            var followNearby = plugin.Configuration.FollowNearby && formationSlot < 0;
+            var formationSlot = GetFollowFormationSlot(leader, now, out var formationAnchor);
+            var followNearby = plugin.Configuration.FollowNearby;
             if (formationSlot >= 0)
                 StopBmrFollow();
             var follow = followController.Update(local.Position, leaderObject.Position,
                 leaderRotation, spacing, nearby: plugin.Configuration.FollowNearby,
-                formationSlot: formationSlot);
+                formationSlot: formationSlot, formationAnchor: formationAnchor);
             followState.Enter(follow.IsCatchingUp ? FollowState.CatchUp : FollowState.Following);
             if (!follow.ShouldMove) StopBmrFollow();
             if (follow.ShouldMove &&
@@ -2863,6 +2870,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     private void ResetForLogout()
     {
+        ResetFollowerBmrStartup();
         ResetDutyExitSync();
         ResetMovementObservation();
         while (receivedStates.TryDequeue(out _))

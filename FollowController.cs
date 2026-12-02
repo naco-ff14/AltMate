@@ -19,7 +19,8 @@ internal sealed class FollowController
     private long previousTick = -1;
 
     internal FollowDecision Update(Vector3 followerPosition, Vector3 leaderPosition,
-        float leaderRotation, float spacing, long now = -1, bool nearby = false, int formationSlot = -1)
+        float leaderRotation, float spacing, long now = -1, bool nearby = false, int formationSlot = -1,
+        Vector3? formationAnchor = null)
     {
         now = now < 0 ? Environment.TickCount64 : now;
         if (previousTick >= 0 && now > previousTick && now - previousTick <= 500)
@@ -39,7 +40,7 @@ internal sealed class FollowController
         // Dalamud/FFXIV rotations use X=sin(rotation), Z=cos(rotation) as forward.
         var leaderForward = new Vector3(MathF.Sin(leaderRotation), 0f, MathF.Cos(leaderRotation));
         var target = leaderPosition - leaderForward * spacing + velocity * 0.12f;
-        if (formationSlot > 0)
+        if (!nearby && formationSlot > 0)
         {
             const float separation = 1.4f;
             var column = formationSlot % 3;
@@ -47,13 +48,31 @@ internal sealed class FollowController
             var leaderRight = new Vector3(leaderForward.Z, 0f, -leaderForward.X);
             target += leaderRight * lateral - leaderForward * (formationSlot / 3 * separation);
         }
-        if (nearby && formationSlot < 0)
+        if (nearby)
         {
             var radial = followerPosition - leaderPosition;
             radial.Y = 0;
             var distance = radial.Length();
             target = distance <= spacing ? followerPosition
                 : leaderPosition + radial / distance * spacing;
+
+            if (formationSlot > 0 && formationAnchor is { } anchor)
+            {
+                var approach = anchor - leaderPosition;
+                approach.Y = 0f;
+                var anchorDistance = approach.Length();
+                if (anchorDistance > 0.1f)
+                {
+                    // Arrange the group on the side it approached from, independently of leader rotation.
+                    var outward = approach / anchorDistance;
+                    var sideways = new Vector3(outward.Z, 0f, -outward.X);
+                    var column = formationSlot % 3;
+                    var row = formationSlot / 3;
+                    var angle = column == 0 ? 0f : column == 1 ? -0.65f : 0.65f;
+                    var radius = Math.Clamp(anchorDistance, Math.Min(spacing, 1.5f), spacing) + row * 1.4f;
+                    target = leaderPosition + (outward * MathF.Cos(angle) + sideways * MathF.Sin(angle)) * radius;
+                }
+            }
         }
         target.Y = followerPosition.Y;
 

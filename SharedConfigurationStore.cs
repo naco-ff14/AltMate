@@ -320,6 +320,10 @@ internal sealed class SharedConfigurationStore : IDisposable
         target.VnavmeshStuckRecoveryEnabled = incoming.VnavmeshStuckRecoveryEnabled;
         target.SyncLeaderInteractionEnabled = incoming.SyncLeaderInteractionEnabled;
         target.CombatLinkEnabled = incoming.CombatLinkEnabled;
+        target.AutoLimitBreakEnabled = incoming.AutoLimitBreakEnabled;
+        target.LimitBreakCharacterId = incoming.LimitBreakCharacterId;
+        target.AutoTankStanceEnabled = incoming.AutoTankStanceEnabled;
+        target.FollowerBmrAutoOnLinkStart = incoming.FollowerBmrAutoOnLinkStart;
         target.AutoBarrierLeaderEnabled = incoming.AutoBarrierLeaderEnabled;
         target.BossModRole = incoming.BossModRole;
         target.UseBossModReborn = incoming.UseBossModReborn;
@@ -371,6 +375,10 @@ internal sealed class SharedConfigurationStore : IDisposable
         if (current.VnavmeshStuckRecoveryEnabled != baseline.VnavmeshStuckRecoveryEnabled) target.VnavmeshStuckRecoveryEnabled = current.VnavmeshStuckRecoveryEnabled;
         if (current.SyncLeaderInteractionEnabled != baseline.SyncLeaderInteractionEnabled) target.SyncLeaderInteractionEnabled = current.SyncLeaderInteractionEnabled;
         if (current.CombatLinkEnabled != baseline.CombatLinkEnabled) target.CombatLinkEnabled = current.CombatLinkEnabled;
+        if (current.AutoLimitBreakEnabled != baseline.AutoLimitBreakEnabled) target.AutoLimitBreakEnabled = current.AutoLimitBreakEnabled;
+        if (current.LimitBreakCharacterId != baseline.LimitBreakCharacterId) target.LimitBreakCharacterId = current.LimitBreakCharacterId;
+        if (current.AutoTankStanceEnabled != baseline.AutoTankStanceEnabled) target.AutoTankStanceEnabled = current.AutoTankStanceEnabled;
+        if (current.FollowerBmrAutoOnLinkStart != baseline.FollowerBmrAutoOnLinkStart) target.FollowerBmrAutoOnLinkStart = current.FollowerBmrAutoOnLinkStart;
         if (current.AutoBarrierLeaderEnabled != baseline.AutoBarrierLeaderEnabled) target.AutoBarrierLeaderEnabled = current.AutoBarrierLeaderEnabled;
         if (current.BossModRole != baseline.BossModRole) target.BossModRole = current.BossModRole;
         if (current.UseBossModReborn != baseline.UseBossModReborn) target.UseBossModReborn = current.UseBossModReborn;

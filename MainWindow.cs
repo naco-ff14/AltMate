@@ -1979,6 +1979,49 @@ public sealed partial class MainWindow : Window
 
         if (ImGui.CollapsingHeader(Loc.L("戦闘・BMR・RSR", "Combat, BMR and RSR") + "##link-combat"))
         {
+            var autoTankStance = plugin.Configuration.AutoTankStanceEnabled;
+            if (ImGui.Checkbox(Loc.L("タンクスタンスを自動で入れる", "Automatically enable tank stance"), ref autoTankStance))
+            {
+                plugin.Configuration.AutoTankStanceEnabled = autoTankStance;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            var autoLimitBreak = plugin.Configuration.AutoLimitBreakEnabled;
+            if (ImGui.Checkbox(Loc.L("LBゲージが満タンになったら自動で使う", "Automatically use Limit Break at full gauge"), ref autoLimitBreak))
+            {
+                plugin.Configuration.AutoLimitBreakEnabled = autoLimitBreak;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            if (autoLimitBreak)
+            {
+                var assignee = plugin.Configuration.LimitBreakCharacterId;
+                var leaderLabel = Loc.L("現在のリーダー", "Current leader");
+                var preview = assignee == 0 ? leaderLabel :
+                    plugin.Configuration.Characters.TryGetValue(assignee, out var character)
+                        ? $"{character.CharacterName} @ {character.WorldName}"
+                        : Loc.T("SelectCharacter");
+                ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
+                if (ImGui.BeginCombo(Loc.L("LB担当", "Limit Break assignee"), preview))
+                {
+                    if (ImGui.Selectable(leaderLabel, assignee == 0))
+                        assignee = 0;
+                    foreach (var record in OrderedCharacters())
+                        if (ImGui.Selectable($"{record.CharacterName} @ {record.WorldName}##lb-{record.ContentId}",
+                                assignee == record.ContentId))
+                            assignee = record.ContentId;
+                    ImGui.EndCombo();
+                    if (assignee != plugin.Configuration.LimitBreakCharacterId)
+                    {
+                        plugin.Configuration.LimitBreakCharacterId = assignee;
+                        plugin.Configuration.Save();
+                        plugin.CharacterLink.SettingsChanged();
+                    }
+                }
+                ImGui.TextWrapped(Loc.L("担当が近接DPSで、戦闘中に攻撃可能な敵を選択している場合に使います。",
+                    "Requires a melee DPS assignee with an attackable target selected in combat."));
+            }
+            ImGui.Separator();
             var pauseCombat = plugin.Configuration.PauseLinkInCombat;
             if (ImGui.Checkbox(Loc.T("PauseCombat"), ref pauseCombat))
             {
@@ -2012,6 +2055,16 @@ public sealed partial class MainWindow : Window
                 plugin.CharacterLink.SettingsChanged();
             }
             var bmrRole = (int)plugin.Configuration.BossModRole;
+            var bmrAutoAtStart = plugin.Configuration.FollowerBmrAutoOnLinkStart;
+            if (ImGui.Checkbox(Loc.L("連携開始時にフォロワーのBMRプリセットをAutoにする",
+                    "Select the Auto BMR preset on followers when linking starts"), ref bmrAutoAtStart))
+            {
+                plugin.Configuration.FollowerBmrAutoOnLinkStart = bmrAutoAtStart;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            if (bmrAutoAtStart && plugin.CharacterLink.FollowerBmrStartupStatus.Length > 0)
+                ImGui.TextWrapped(plugin.CharacterLink.FollowerBmrStartupStatus);
             var syncBmr = plugin.Configuration.SyncBmrControls;
             if (ImGui.Checkbox(Loc.L("BMR操作・プリセットを同期（各クライアントで設定）", "Sync BMR controls and presets (per client)"), ref syncBmr))
             {

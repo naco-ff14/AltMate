@@ -116,13 +116,15 @@ public sealed partial class CharacterLinkCoordinator
     private FollowOverrides EffectiveFollow => FollowOverrides.Resolve(plugin.Configuration,
         Plugin.PlayerState.ContentId, plugin.Configuration.LinkLeaderContentId);
 
-    private int GetFollowFormationSlot(LinkedCharacterState leader, DateTime now)
+    private int GetFollowFormationSlot(LinkedCharacterState leader, DateTime now, out Vector3? anchor)
     {
+        anchor = null;
         if (!plugin.Configuration.SpreadFollowers ||
             leader.InCombat || Plugin.Condition[ConditionFlag.InCombat])
             return -1;
 
         var localId = Plugin.PlayerState.ContentId;
+        var anchorId = localId;
         var slot = 0;
         var hasOtherFollower = false;
         foreach (var entry in peers)
@@ -138,6 +140,11 @@ public sealed partial class CharacterLinkCoordinator
             hasOtherFollower = true;
             if (peer.ContentId < localId)
                 slot++;
+            if (peer.ContentId < anchorId)
+            {
+                anchorId = peer.ContentId;
+                anchor = new Vector3(peer.X, peer.Y, peer.Z);
+            }
         }
         return hasOtherFollower ? slot : -1;
     }
