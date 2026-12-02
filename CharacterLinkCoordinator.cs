@@ -2518,11 +2518,12 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 ? leader.Rotation
                 : leaderObject.Rotation;
             var formationSlot = GetFollowFormationSlot(leader, now);
+            var followNearby = plugin.Configuration.FollowNearby && formationSlot < 0;
             if (formationSlot >= 0)
                 StopBmrFollow();
             var follow = followController.Update(local.Position, leaderObject.Position,
                 leaderRotation, spacing, nearby: plugin.Configuration.FollowNearby,
-                formationSlot: Math.Max(0, formationSlot));
+                formationSlot: formationSlot);
             followState.Enter(follow.IsCatchingUp ? FollowState.CatchUp : FollowState.Following);
             if (!follow.ShouldMove) StopBmrFollow();
             if (follow.ShouldMove &&
@@ -2539,7 +2540,9 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             else if (follow.ShouldMove)
             {
                 smoothFollow.Follow(follow.Direction, follow.Strength);
-                LastAction = plugin.Configuration.FollowNearby
+                LastAction = formationSlot >= 0
+                    ? $"他のフォロワーと間隔を取って追従中（{distance:0.0}m）"
+                    : followNearby
                     ? $"リーダーの近くへ移動中（{distance:0.0}m）"
                     : follow.IsCatchingUp
                     ? $"リーダー後方へCatchUp中（{distance:0.0}m）"
@@ -2552,7 +2555,9 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 followState.ResetProgress();
                 LastAction = leader.Mounted
                     ? $"相乗りを再試行待ち（{distance:0.0}m）"
-                    : plugin.Configuration.FollowNearby
+                    : formationSlot >= 0
+                        ? $"フォロワーごとの位置で待機（{distance:0.0}m）"
+                    : followNearby
                         ? $"指定距離内で待機（{distance:0.0}m）"
                         : $"リーダー後方のDead Zone内で待機（{distance:0.0}m）";
             }

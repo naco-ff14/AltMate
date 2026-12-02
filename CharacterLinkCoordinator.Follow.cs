@@ -118,7 +118,7 @@ public sealed partial class CharacterLinkCoordinator
 
     private int GetFollowFormationSlot(LinkedCharacterState leader, DateTime now)
     {
-        if (!plugin.Configuration.SpreadFollowers || plugin.Configuration.FollowNearby ||
+        if (!plugin.Configuration.SpreadFollowers ||
             leader.InCombat || Plugin.Condition[ConditionFlag.InCombat])
             return -1;
 

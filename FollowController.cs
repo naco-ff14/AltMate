@@ -19,7 +19,7 @@ internal sealed class FollowController
     private long previousTick = -1;
 
     internal FollowDecision Update(Vector3 followerPosition, Vector3 leaderPosition,
-        float leaderRotation, float spacing, long now = -1, bool nearby = false, int formationSlot = 0)
+        float leaderRotation, float spacing, long now = -1, bool nearby = false, int formationSlot = -1)
     {
         now = now < 0 ? Environment.TickCount64 : now;
         if (previousTick >= 0 && now > previousTick && now - previousTick <= 500)
@@ -47,7 +47,7 @@ internal sealed class FollowController
             var leaderRight = new Vector3(leaderForward.Z, 0f, -leaderForward.X);
             target += leaderRight * lateral - leaderForward * (formationSlot / 3 * separation);
         }
-        if (nearby)
+        if (nearby && formationSlot < 0)
         {
             var radial = followerPosition - leaderPosition;
             radial.Y = 0;

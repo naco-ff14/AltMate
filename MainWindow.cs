@@ -1753,37 +1753,6 @@ public sealed partial class MainWindow : Window
             : Loc.T("ThisIsFollower"));
 
         ImGui.Spacing();
-        ImGui.TextColored(new Vector4(0.42f, 0.82f, 1f, 1f), Loc.L("フォロワーFPS制限", "Follower FPS limit"));
-        ImGui.TextDisabled(Loc.L(
-            "リーダー側から、接続中のフォロワークライアントだけを制限します。リーダー自身は変更しません。",
-            "The leader limits connected follower clients only. The leader itself is not changed."));
-        var roleFps = plugin.Configuration.RoleBasedFpsEnabled;
-        if (plugin.CharacterLink.IsLeader &&
-            ImGui.Checkbox(Loc.L("フォロワーFPS制限を有効にする", "Enable follower FPS limit"), ref roleFps))
-        {
-            plugin.Configuration.RoleBasedFpsEnabled = roleFps;
-            plugin.SaveSharedSettings();
-            plugin.RoleBasedFps.ApplyNow();
-        }
-        else if (!plugin.CharacterLink.IsLeader)
-        {
-            ImGui.TextDisabled(roleFps
-                ? Loc.L("リーダー側で有効になっています。", "Enabled by the leader.")
-                : Loc.L("リーダー側で無効になっています。", "Disabled by the leader."));
-        }
-        if (roleFps && plugin.CharacterLink.IsLeader)
-        {
-            var followerFpsIndex = FpsLimitToIndex(plugin.Configuration.FollowerFpsLimit);
-            ImGui.SetNextItemWidth(120 * ImGuiHelpers.GlobalScale);
-            if (ImGui.Combo(Loc.L("フォロワー上限", "Follower limit"), ref followerFpsIndex, FpsLimitLabels(), 3))
-            {
-                plugin.Configuration.FollowerFpsLimit = FpsIndexToLimit(followerFpsIndex);
-                plugin.SaveSharedSettings();
-                plugin.RoleBasedFps.ApplyNow();
-            }
-        }
-        ImGui.TextDisabled($"{Loc.T("Status")}：{Loc.Status(plugin.RoleBasedFps.Status)}");
-
         if (!plugin.CharacterLink.IsLeader)
         {
             ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.12f, 0.42f, 0.62f, 0.92f));
@@ -1793,319 +1762,374 @@ public sealed partial class MainWindow : Window
             ImGui.SameLine();
             ImGui.TextDisabled(Loc.Status(plugin.CharacterLink.WorldLinkStatus));
             ImGui.TextDisabled(Loc.T("DifferentWorldHelp"));
-            ImGui.Spacing();
-            if (ImGui.Button(Loc.IsEnglish ? "Test follow" : "追従テスト"))
-                plugin.CharacterLink.TestFollow();
-            ImGui.SameLine();
-            if (ImGui.Button(Loc.IsEnglish ? "Test pillion" : "相乗りテスト"))
-                plugin.CharacterLink.TestRidePillion();
-            ImGui.SameLine();
-            ImGui.TextDisabled(Loc.IsEnglish ? "Runs one test on this follower." : "フォロワー側で1回だけ動作を試します。");
-            ImGui.TextDisabled($"{(Loc.IsEnglish ? "Diagnostic" : "診断")}：{plugin.CharacterLink.DiagnosticMessage}");
         }
 
-        ImGui.Separator();
-        var autoFollow = plugin.Configuration.AutoFollowEnabled;
-        if (ImGui.Checkbox(Loc.T("AutoFollow"), ref autoFollow))
+        if (ImGui.CollapsingHeader(Loc.L("追従", "Following") + "##link-follow", ImGuiTreeNodeFlags.DefaultOpen))
         {
-            plugin.Configuration.AutoFollowEnabled = autoFollow;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        var syncJump = plugin.Configuration.SyncJumpEnabled;
-        if (ImGui.Checkbox(Loc.L("リーダーのジャンプに合わせてジャンプ", "Jump when the leader jumps"), ref syncJump))
-        {
-            plugin.Configuration.SyncJumpEnabled = syncJump;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        var syncSprint = plugin.Configuration.SyncSprintEnabled;
-        if (ImGui.Checkbox(Loc.L("リーダーのスプリントに合わせてスプリント", "Sprint when the leader sprints"), ref syncSprint))
-        {
-            plugin.Configuration.SyncSprintEnabled = syncSprint;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        ImGui.TextDisabled(Loc.L("同じエリアのフォロワーへ即時連携。使用できない場合は見送ります。", "Relays immediately to followers in the same area; skips actions that cannot be used."));
-        ImGui.TextWrapped($"{Loc.L("移動連携の状態", "Movement sync status")}：{plugin.CharacterLink.MovementSyncStatus}");
-        var autoRide = plugin.Configuration.AutoRidePillionEnabled;
-        if (ImGui.Checkbox(Loc.T("AutoRide"), ref autoRide))
-        {
-            plugin.Configuration.AutoRidePillionEnabled = autoRide;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        var mountFallback = plugin.Configuration.MountRouletteFallbackEnabled;
-        if (ImGui.Checkbox(Loc.L("相乗りできない場合はマウントルーレットを使用", "Use Mount Roulette when pillion is unavailable"), ref mountFallback))
-        {
-            plugin.Configuration.MountRouletteFallbackEnabled = mountFallback;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        var pauseCombat = plugin.Configuration.PauseLinkInCombat;
-        if (ImGui.Checkbox(Loc.T("PauseCombat"), ref pauseCombat))
-        {
-            plugin.Configuration.PauseLinkInCombat = pauseCombat;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        var nearby = plugin.Configuration.FollowNearby;
-        if (ImGui.Checkbox(Loc.L("後ろに回り込まず、近くまで寄る", "Stay nearby instead of following behind"), ref nearby))
-        {
-            plugin.Configuration.FollowNearby = nearby;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        ImGui.TextDisabled(Loc.L("近くまで寄る：指定距離内で停止。通常追従はAltMateが操作します。", "Nearby: stop within follow distance; AltMate controls normal movement."));
-        var spreadFollowers = plugin.Configuration.SpreadFollowers;
-        if (ImGui.Checkbox(Loc.L("複数のフォロワーの位置をずらす", "Spread out multiple followers"), ref spreadFollowers))
-        {
-            plugin.Configuration.SpreadFollowers = spreadFollowers;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(Loc.L("非戦闘時の後方追従で、複数人いるときにAltMateが位置をずらします。",
-                "AltMate spreads out multiple followers when following behind outside combat."));
-        var followDistance = plugin.Configuration.FollowStartDistance;
-        ImGui.SetNextItemWidth(220 * ImGuiHelpers.GlobalScale);
-        if (ImGui.SliderFloat(Loc.T("FollowDistance"), ref followDistance, 1f, 15f, "%.1f m"))
-        {
-            plugin.Configuration.FollowStartDistance = followDistance;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        ImGui.TextDisabled($"追従状態: {plugin.CharacterLink.FollowStatus}");
-        var preferBmrFollow = plugin.Configuration.PreferBossModFollow;
-        if (ImGui.Checkbox(Loc.L("通常追従にBMRを優先（停止時はvnavmeshへ復旧）", "Prefer BMR follow with vnavmesh recovery"), ref preferBmrFollow))
-        {
-            plugin.Configuration.PreferBossModFollow = preferBmrFollow;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        DrawFollowOverrides();
-        var vnavRecovery = plugin.Configuration.VnavmeshStuckRecoveryEnabled;
-        if (ImGui.Checkbox(Loc.L("追従が詰まった時にvnavmeshで復帰", "Use vnavmesh when follow gets stuck"), ref vnavRecovery))
-        {
-            plugin.Configuration.VnavmeshStuckRecoveryEnabled = vnavRecovery;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        ImGui.SameLine();
-        ImGui.TextDisabled(plugin.CharacterLink.IsVnavmeshLoaded
-            ? Loc.L("vnavmesh：接続済み", "vnavmesh: Connected")
-            : Loc.L("vnavmesh：未接続（通常追従のみ）", "vnavmesh: Not connected (direct follow only)"));
-        var syncInteraction = plugin.Configuration.SyncLeaderInteractionEnabled;
-        if (ImGui.Checkbox(Loc.L("リーダーが操作したNPC・オブジェクトをフォロワーも操作",
-                "Followers interact with the NPC/object used by the leader"), ref syncInteraction))
-        {
-            plugin.Configuration.SyncLeaderInteractionEnabled = syncInteraction;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        ImGui.TextDisabled(Loc.L("TextAdvanceを両方で有効にすると、受注・会話送り・報告も続けて処理できます。",
-            "With TextAdvance enabled on both clients, quest acceptance, dialogue and completion can continue automatically."));
-
-        ImGui.Separator();
-        ImGui.TextColored(new Vector4(1f, 0.55f, 0.3f, 1f), Loc.T("CombatLink"));
-        ImGui.TextDisabled(Loc.T("CombatLinkHelp"));
-        var combatLink = plugin.Configuration.CombatLinkEnabled;
-        if (ImGui.Checkbox(Loc.T("LinkCombatStart"), ref combatLink))
-        {
-            plugin.Configuration.CombatLinkEnabled = combatLink;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        var autoBarrier = plugin.Configuration.AutoBarrierLeaderEnabled;
-        if (ImGui.Checkbox(Loc.L("非戦闘中、PTを組んでいなくてもリーダーへバリアを維持",
-                "Keep a barrier on the leader out of combat, even without a party"), ref autoBarrier))
-        {
-            plugin.Configuration.AutoBarrierLeaderEnabled = autoBarrier;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        ImGui.TextDisabled(Loc.L("学者：鼓舞激励の策／賢者：エウクラシア・ディアグノシス",
-            "Scholar: Adloquium / Sage: Eukrasian Diagnosis"));
-        var useBmr = plugin.Configuration.UseBossModReborn;
-        if (ImGui.Checkbox(Loc.IsEnglish ? "BossMod Reborn" : "BossMod Reborn", ref useBmr))
-        {
-            plugin.Configuration.UseBossModReborn = useBmr;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        var bmrRole = (int)plugin.Configuration.BossModRole;
-        var syncBmr = plugin.Configuration.SyncBmrControls;
-        if (ImGui.Checkbox(Loc.L("BMR操作・プリセットを同期（各クライアントで設定）", "Sync BMR controls and presets (per client)"), ref syncBmr))
-        {
-            plugin.Configuration.SyncBmrControls = syncBmr;
-            plugin.Configuration.Save();
-        }
-        var roleDodge = plugin.Configuration.BmrRoleDodgeEnabled;
-        if (ImGui.Checkbox(Loc.L("BMRの回避余白をフォロワーのロール別に変更（試験）",
-                "Role-based BMR dodge cushion for followers (experimental)"), ref roleDodge))
-        {
-            plugin.Configuration.BmrRoleDodgeEnabled = roleDodge;
-            plugin.Configuration.Save();
-        }
-        if (roleDodge)
-        {
-            ImGui.TextWrapped(Loc.L("BMRの自動移動：近接0.5／ヒーラー1.5／遠隔3y。散開先は保証しません。",
-                "BMR Automatic movement: melee 0.5 / healer 1.5 / ranged 3y. Does not guarantee spread."));
-            if (plugin.CharacterLink.BmrRoleDodgeStatus.Length > 0)
-                ImGui.TextDisabled(plugin.CharacterLink.BmrRoleDodgeStatus);
-        }
-        if (syncBmr && plugin.CharacterLink.IsLeader)
-        {
-            if (ImGui.Button("BMR AI ON")) plugin.CharacterLink.SetLinkedBmrAi(true);
-            ImGui.SameLine();
-            if (ImGui.Button("BMR AI OFF")) plugin.CharacterLink.SetLinkedBmrAi(false);
-        }
-        if (syncBmr && plugin.CharacterLink.BmrAiControlStatus.Length > 0)
-            ImGui.TextWrapped(plugin.CharacterLink.BmrAiControlStatus);
-        if (ImGui.Combo(Loc.L("BMRの戦闘担当", "BMR combat role"), ref bmrRole,
-            Loc.IsEnglish ? new[] { "Preserve existing BMR settings", "Movement only", "Movement and actions" }
-                : new[] { "BMRの既存設定を維持（標準）", "移動のみ", "移動＋スキル回し" }, 3))
-        {
-            plugin.Configuration.BossModRole = (BossModCombatRole)bmrRole;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        ImGui.TextDisabled(Loc.L("標準ではForbidActionsを変更せず、BMR有効時はRSRを起動しません。",
-            "Default preserves ForbidActions and does not start RSR alongside BMR."));
-        ImGui.TextDisabled(Loc.L("移動のみ／移動＋スキル回しは一時変更し、終了時に復元します。",
-            "Explicit roles temporarily change ForbidActions and restore it on exit."));
-        ImGui.TextDisabled(Loc.L("RSR使用時はBMRを無効、または移動のみに設定。RSR稼働時の移動はAltMateが担当します。",
-            "For RSR, disable BMR or select movement only. AltMate handles movement while RSR runs."));
-        ImGui.TextDisabled(plugin.CharacterLink.BmrSettingStatus);
-        var useRsr = plugin.Configuration.UseRotationSolverReborn;
-        if (ImGui.Checkbox(Loc.IsEnglish ? "Rotation Solver Reborn (combat rotation)" : "Rotation Solver Reborn（攻撃ローテーション）", ref useRsr))
-        {
-            plugin.Configuration.UseRotationSolverReborn = useRsr;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        var ddDelay = plugin.Configuration.DeepDungeonCombatDelaySeconds;
-        ImGui.SetNextItemWidth(220 * ImGuiHelpers.GlobalScale);
-        if (ImGui.SliderFloat(Loc.L("DD：戦闘開始の待ち時間", "DD: combat start delay"), ref ddDelay, 0f, 15f, "%.1f s"))
-        {
-            plugin.Configuration.DeepDungeonCombatDelaySeconds = ddDelay;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        ImGui.TextDisabled(Loc.L("初期値3秒。待機中はAltMateの移動・戦闘連携を停止。0秒で無効。", "Default 3s. AltMate movement/combat pauses during the delay; 0 disables it."));
-        var stopDelay = plugin.Configuration.CombatStopDelaySeconds;
-        ImGui.SetNextItemWidth(220 * ImGuiHelpers.GlobalScale);
-        if (ImGui.SliderFloat(Loc.T("StopAfterCombat"), ref stopDelay, 0f, 15f,
-                Plugin.CurrentConfiguration?.Language == "en" ? "%.1f sec" : "%.1f 秒"))
-        {
-            plugin.Configuration.CombatStopDelaySeconds = stopDelay;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        ImGui.TextDisabled($"{Loc.T("Status")}：{Loc.Status(GetDisplayedStatus(plugin.CharacterLink.CombatStatus, x => x.CombatStatus))}");
-
-        ImGui.Spacing();
-        if (ImGui.CollapsingHeader($"{Loc.T("OccultLink")}##occult-link"))
-        {
-            ImGui.Indent(12 * ImGuiHelpers.GlobalScale);
-            ImGui.TextDisabled(Loc.T("OccultHelp"));
-            var occultSync = plugin.Configuration.OccultAethernetSyncEnabled;
-            if (ImGui.Checkbox(Loc.IsEnglish ? "Sync leader's aetheryte travel" : "リーダーのエーテライト移動にフォロワーを連動", ref occultSync))
+            var autoFollow = plugin.Configuration.AutoFollowEnabled;
+            if (ImGui.Checkbox(Loc.T("AutoFollow"), ref autoFollow))
             {
-                plugin.Configuration.OccultAethernetSyncEnabled = occultSync;
+                plugin.Configuration.AutoFollowEnabled = autoFollow;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            var nearby = plugin.Configuration.FollowNearby;
+            if (ImGui.Checkbox(Loc.L("後ろに回り込まず、近くまで寄る", "Stay nearby instead of following behind"), ref nearby))
+            {
+                plugin.Configuration.FollowNearby = nearby;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            ImGui.TextDisabled(Loc.L("近くまで寄る：指定距離内で停止。複数人の位置ずらしが有効なときは、各自の位置で停止します。",
+                "Nearby: stop within the follow distance. With follower spacing active, stop at assigned positions."));
+            var spreadFollowers = plugin.Configuration.SpreadFollowers;
+            if (ImGui.Checkbox(Loc.L("複数のフォロワーの位置をずらす", "Spread out multiple followers"), ref spreadFollowers))
+            {
+                plugin.Configuration.SpreadFollowers = spreadFollowers;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(Loc.L("非戦闘時の地上追従で、複数のフォロワーがそれぞれ別の位置に移動します。",
+                    "On the ground outside combat, multiple followers move to separate positions."));
+            var followDistance = plugin.Configuration.FollowStartDistance;
+            ImGui.SetNextItemWidth(220 * ImGuiHelpers.GlobalScale);
+            if (ImGui.SliderFloat(Loc.T("FollowDistance"), ref followDistance, 1f, 15f, "%.1f m"))
+            {
+                plugin.Configuration.FollowStartDistance = followDistance;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            ImGui.TextDisabled($"追従状態: {plugin.CharacterLink.FollowStatus}");
+            var preferBmrFollow = plugin.Configuration.PreferBossModFollow;
+            if (ImGui.Checkbox(Loc.L("通常追従にBMRを優先（停止時はvnavmeshへ復旧）", "Prefer BMR follow with vnavmesh recovery"), ref preferBmrFollow))
+            {
+                plugin.Configuration.PreferBossModFollow = preferBmrFollow;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            DrawFollowOverrides();
+            var vnavRecovery = plugin.Configuration.VnavmeshStuckRecoveryEnabled;
+            if (ImGui.Checkbox(Loc.L("追従が詰まった時にvnavmeshで復帰", "Use vnavmesh when follow gets stuck"), ref vnavRecovery))
+            {
+                plugin.Configuration.VnavmeshStuckRecoveryEnabled = vnavRecovery;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            ImGui.SameLine();
+            ImGui.TextDisabled(plugin.CharacterLink.IsVnavmeshLoaded
+                ? Loc.L("vnavmesh：接続済み", "vnavmesh: Connected")
+                : Loc.L("vnavmesh：未接続（通常追従のみ）", "vnavmesh: Not connected (direct follow only)"));
+        }
+
+        if (ImGui.CollapsingHeader(Loc.L("マウント・相乗り", "Mounts and pillion") + "##link-mounts"))
+        {
+            var autoRide = plugin.Configuration.AutoRidePillionEnabled;
+            if (ImGui.Checkbox(Loc.T("AutoRide"), ref autoRide))
+            {
+                plugin.Configuration.AutoRidePillionEnabled = autoRide;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            var mountFallback = plugin.Configuration.MountRouletteFallbackEnabled;
+            if (ImGui.Checkbox(Loc.L("相乗りできない場合はマウントルーレットを使用", "Use Mount Roulette when pillion is unavailable"), ref mountFallback))
+            {
+                plugin.Configuration.MountRouletteFallbackEnabled = mountFallback;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+        }
+
+        if (ImGui.CollapsingHeader(Loc.L("移動・テレポ", "Movement and teleport") + "##link-travel"))
+        {
+            var syncJump = plugin.Configuration.SyncJumpEnabled;
+            if (ImGui.Checkbox(Loc.L("リーダーのジャンプに合わせてジャンプ", "Jump when the leader jumps"), ref syncJump))
+            {
+                plugin.Configuration.SyncJumpEnabled = syncJump;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            var syncSprint = plugin.Configuration.SyncSprintEnabled;
+            if (ImGui.Checkbox(Loc.L("リーダーのスプリントに合わせてスプリント", "Sprint when the leader sprints"), ref syncSprint))
+            {
+                plugin.Configuration.SyncSprintEnabled = syncSprint;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            ImGui.TextDisabled(Loc.L("同じエリアのフォロワーへ即時連携。使用できない場合は見送ります。", "Relays immediately to followers in the same area; skips actions that cannot be used."));
+            ImGui.TextWrapped($"{Loc.L("移動連携の状態", "Movement sync status")}：{plugin.CharacterLink.MovementSyncStatus}");
+
+            ImGui.Separator();
+            var syncRegularTeleport = plugin.Configuration.SyncRegularTeleportEnabled;
+            if (ImGui.Checkbox(Loc.IsEnglish ? "Sync regular teleport" : "リーダーの通常テレポにフォロワーを連動", ref syncRegularTeleport))
+            {
+                plugin.Configuration.SyncRegularTeleportEnabled = syncRegularTeleport;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            var syncCityAethernet = plugin.Configuration.SyncCityAethernetEnabled;
+            if (ImGui.Checkbox(Loc.IsEnglish ? "Sync city aethernet travel" : "都市内エーテライト移動を同期", ref syncCityAethernet))
+            {
+                plugin.Configuration.SyncCityAethernetEnabled = syncCityAethernet;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            var syncResidentialAethernet = plugin.Configuration.SyncResidentialAethernetEnabled;
+            if (ImGui.Checkbox(Loc.IsEnglish ? "Sync residential aethernet travel" : "住宅街のエーテライト移動を同期", ref syncResidentialAethernet))
+            {
+                plugin.Configuration.SyncResidentialAethernetEnabled = syncResidentialAethernet;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            var syncZoneBoundary = plugin.Configuration.SyncZoneBoundaryEnabled;
+            if (ImGui.Checkbox(Loc.L("エリア境界の徒歩移動を同期", "Follow through zone boundaries"), ref syncZoneBoundary))
+            {
+                plugin.Configuration.SyncZoneBoundaryEnabled = syncZoneBoundary;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            var syncFcEstate = plugin.Configuration.SyncFreeCompanyEstateEnabled;
+            if (ImGui.Checkbox(Loc.IsEnglish ? "Sync FC estate teleport (Lifestream address travel)" : "FCハウステレポを同期（Lifestream住所移動）", ref syncFcEstate))
+            {
+                plugin.Configuration.SyncFreeCompanyEstateEnabled = syncFcEstate;
                 plugin.Configuration.Save();
                 plugin.CharacterLink.SettingsChanged();
             }
             ImGui.TextDisabled(plugin.CharacterLink.IsLifestreamLoaded
-                ? Loc.L("Lifestream：接続済み", "Lifestream: Connected")
-                : Loc.L("Lifestream：未接続（両クライアントで有効にしてください）", "Lifestream: Not connected (enable it on both clients)"));
-            ImGui.TextDisabled($"{Loc.T("Status")}：{Loc.Status(GetDisplayedStatus(plugin.CharacterLink.OccultTravelStatus, x => x.OccultTravelStatus))}");
+                ? $"{Loc.L("移動同期", "Travel sync")}：{Loc.Status(GetDisplayedStatus(plugin.CharacterLink.GeneralTravelStatus, x => x.GeneralTravelStatus))}"
+                : Loc.L("移動同期：Lifestream未接続（両クライアントで有効にしてください）", "Travel sync: Lifestream not connected (enable it on both clients)"));
+            ImGui.TextDisabled($"{(Loc.IsEnglish ? "FC estate" : "FCハウス")}：{Loc.Status(GetDisplayedStatus(plugin.CharacterLink.HousingTravelStatus, x => x.HousingTravelStatus))}");
 
-            ImGui.Spacing();
-            var syncReturn = plugin.Configuration.SyncReturnEnabled;
-            if (ImGui.Checkbox(Loc.IsEnglish ? "Sync leader's Demi-Return" : "リーダーのデミデジョンにフォロワーを連動", ref syncReturn))
+            if (ImGui.CollapsingHeader($"{Loc.T("OccultLink")}##occult-link"))
             {
-                plugin.Configuration.SyncReturnEnabled = syncReturn;
+                ImGui.Indent(12 * ImGuiHelpers.GlobalScale);
+                ImGui.TextDisabled(Loc.T("OccultHelp"));
+                var occultSync = plugin.Configuration.OccultAethernetSyncEnabled;
+                if (ImGui.Checkbox(Loc.IsEnglish ? "Sync leader's aetheryte travel" : "リーダーのエーテライト移動にフォロワーを連動", ref occultSync))
+                {
+                    plugin.Configuration.OccultAethernetSyncEnabled = occultSync;
+                    plugin.Configuration.Save();
+                    plugin.CharacterLink.SettingsChanged();
+                }
+                ImGui.TextDisabled(plugin.CharacterLink.IsLifestreamLoaded
+                    ? Loc.L("Lifestream：接続済み", "Lifestream: Connected")
+                    : Loc.L("Lifestream：未接続（両クライアントで有効にしてください）", "Lifestream: Not connected (enable it on both clients)"));
+                ImGui.TextDisabled($"{Loc.T("Status")}：{Loc.Status(GetDisplayedStatus(plugin.CharacterLink.OccultTravelStatus, x => x.OccultTravelStatus))}");
+
+                ImGui.Spacing();
+                var syncReturn = plugin.Configuration.SyncReturnEnabled;
+                if (ImGui.Checkbox(Loc.IsEnglish ? "Sync leader's Demi-Return" : "リーダーのデミデジョンにフォロワーを連動", ref syncReturn))
+                {
+                    plugin.Configuration.SyncReturnEnabled = syncReturn;
+                    plugin.Configuration.Save();
+                    plugin.CharacterLink.SettingsChanged();
+                }
+                var autoTreasure = plugin.Configuration.AutoOpenNearbyTreasureEnabled;
+                if (ImGui.Checkbox(Loc.IsEnglish ? "Open nearby treasure automatically (within 2m)" : "近くの宝箱を自動で開ける（2m以内）", ref autoTreasure))
+                {
+                    plugin.Configuration.AutoOpenNearbyTreasureEnabled = autoTreasure;
+                    plugin.Configuration.Save();
+                    plugin.CharacterLink.SettingsChanged();
+                }
+                ImGui.TextDisabled($"{(Loc.IsEnglish ? "Treasure" : "宝箱")}：{Loc.Status(GetDisplayedStatus(plugin.CharacterLink.TreasureStatus, x => x.TreasureStatus))}");
+                ImGui.Unindent(12 * ImGuiHelpers.GlobalScale);
+            }
+        }
+
+        if (ImGui.CollapsingHeader(Loc.L("パーティ・コンテンツ", "Party and duties") + "##link-party"))
+        {
+            var syncDuty = plugin.Configuration.SyncDutyCommenceEnabled;
+            if (ImGui.Checkbox(Loc.IsEnglish ? "Follower accepts duty commencement" : "フォロワーもコンテンツ突入を承認", ref syncDuty))
+            {
+                plugin.Configuration.SyncDutyCommenceEnabled = syncDuty;
                 plugin.Configuration.Save();
                 plugin.CharacterLink.SettingsChanged();
             }
-            var autoTreasure = plugin.Configuration.AutoOpenNearbyTreasureEnabled;
-            if (ImGui.Checkbox(Loc.IsEnglish ? "Open nearby treasure automatically (within 2m)" : "近くの宝箱を自動で開ける（2m以内）", ref autoTreasure))
+            var acceptPartyInvite = plugin.Configuration.AutoAcceptPartyInviteEnabled;
+            if (ImGui.Checkbox(Loc.L("フォロワーがPT招待を自動承認", "Follower automatically accepts party invitations"), ref acceptPartyInvite))
             {
-                plugin.Configuration.AutoOpenNearbyTreasureEnabled = autoTreasure;
+                plugin.Configuration.AutoAcceptPartyInviteEnabled = acceptPartyInvite;
                 plugin.Configuration.Save();
                 plugin.CharacterLink.SettingsChanged();
             }
-            ImGui.TextDisabled($"{(Loc.IsEnglish ? "Treasure" : "宝箱")}：{Loc.Status(GetDisplayedStatus(plugin.CharacterLink.TreasureStatus, x => x.TreasureStatus))}");
-            ImGui.Unindent(12 * ImGuiHelpers.GlobalScale);
+            var syncTeleport = plugin.Configuration.SyncTeleportInvitationEnabled;
+            if (ImGui.Checkbox(Loc.IsEnglish ? "Automatically accept teleport invitations on follower" : "フォロワーに届いたテレポ勧誘を自動承認", ref syncTeleport))
+            {
+                plugin.Configuration.SyncTeleportInvitationEnabled = syncTeleport;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            ImGui.TextDisabled(Loc.IsEnglish ? "Only followers currently connected to the leader accept these prompts." : "リーダーへ接続中のフォロワーだけが、PT招待・コンテンツ突入・テレポ勧誘を承認します。");
+            ImGui.TextDisabled($"{Loc.T("Status")}：{Loc.Status(GetDisplayedStatus(plugin.CharacterLink.AreaSyncStatus, x => x.AreaSyncStatus))}");
         }
 
-        ImGui.Spacing();
-        ImGui.TextUnformatted(Loc.T("AreaContentSync"));
-        ImGui.TextDisabled(Loc.T("AreaContentHelp"));
-        var syncRegularTeleport = plugin.Configuration.SyncRegularTeleportEnabled;
-        if (ImGui.Checkbox(Loc.IsEnglish ? "Sync regular teleport" : "リーダーの通常テレポにフォロワーを連動", ref syncRegularTeleport))
+        if (ImGui.CollapsingHeader(Loc.L("NPC・オブジェクト操作", "NPC and object interaction") + "##link-interaction"))
         {
-            plugin.Configuration.SyncRegularTeleportEnabled = syncRegularTeleport;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
+            var syncInteraction = plugin.Configuration.SyncLeaderInteractionEnabled;
+            if (ImGui.Checkbox(Loc.L("リーダーが操作したNPC・オブジェクトをフォロワーも操作",
+                    "Followers interact with the NPC/object used by the leader"), ref syncInteraction))
+            {
+                plugin.Configuration.SyncLeaderInteractionEnabled = syncInteraction;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            ImGui.TextDisabled(Loc.L("TextAdvanceを両方で有効にすると、受注・会話送り・報告も続けて処理できます。",
+                "With TextAdvance enabled on both clients, quest acceptance, dialogue and completion can continue automatically."));
         }
-        var syncCityAethernet = plugin.Configuration.SyncCityAethernetEnabled;
-        if (ImGui.Checkbox(Loc.IsEnglish ? "Sync city aethernet travel" : "都市内エーテライト移動を同期", ref syncCityAethernet))
+
+        if (ImGui.CollapsingHeader(Loc.L("戦闘・BMR・RSR", "Combat, BMR and RSR") + "##link-combat"))
         {
-            plugin.Configuration.SyncCityAethernetEnabled = syncCityAethernet;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
+            var pauseCombat = plugin.Configuration.PauseLinkInCombat;
+            if (ImGui.Checkbox(Loc.T("PauseCombat"), ref pauseCombat))
+            {
+                plugin.Configuration.PauseLinkInCombat = pauseCombat;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            ImGui.TextDisabled(Loc.T("CombatLinkHelp"));
+            var combatLink = plugin.Configuration.CombatLinkEnabled;
+            if (ImGui.Checkbox(Loc.T("LinkCombatStart"), ref combatLink))
+            {
+                plugin.Configuration.CombatLinkEnabled = combatLink;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            var autoBarrier = plugin.Configuration.AutoBarrierLeaderEnabled;
+            if (ImGui.Checkbox(Loc.L("非戦闘中、PTを組んでいなくてもリーダーへバリアを維持",
+                    "Keep a barrier on the leader out of combat, even without a party"), ref autoBarrier))
+            {
+                plugin.Configuration.AutoBarrierLeaderEnabled = autoBarrier;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            ImGui.TextDisabled(Loc.L("学者：鼓舞激励の策／賢者：エウクラシア・ディアグノシス",
+                "Scholar: Adloquium / Sage: Eukrasian Diagnosis"));
+            var useBmr = plugin.Configuration.UseBossModReborn;
+            if (ImGui.Checkbox(Loc.IsEnglish ? "BossMod Reborn" : "BossMod Reborn", ref useBmr))
+            {
+                plugin.Configuration.UseBossModReborn = useBmr;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            var bmrRole = (int)plugin.Configuration.BossModRole;
+            var syncBmr = plugin.Configuration.SyncBmrControls;
+            if (ImGui.Checkbox(Loc.L("BMR操作・プリセットを同期（各クライアントで設定）", "Sync BMR controls and presets (per client)"), ref syncBmr))
+            {
+                plugin.Configuration.SyncBmrControls = syncBmr;
+                plugin.Configuration.Save();
+            }
+            var roleDodge = plugin.Configuration.BmrRoleDodgeEnabled;
+            if (ImGui.Checkbox(Loc.L("BMRの回避余白をフォロワーのロール別に変更（試験）",
+                    "Role-based BMR dodge cushion for followers (experimental)"), ref roleDodge))
+            {
+                plugin.Configuration.BmrRoleDodgeEnabled = roleDodge;
+                plugin.Configuration.Save();
+            }
+            if (roleDodge)
+            {
+                ImGui.TextWrapped(Loc.L("BMRの自動移動：近接0.5／ヒーラー1.5／遠隔3y。散開先は保証しません。",
+                    "BMR Automatic movement: melee 0.5 / healer 1.5 / ranged 3y. Does not guarantee spread."));
+                if (plugin.CharacterLink.BmrRoleDodgeStatus.Length > 0)
+                    ImGui.TextDisabled(plugin.CharacterLink.BmrRoleDodgeStatus);
+            }
+            if (syncBmr && plugin.CharacterLink.IsLeader)
+            {
+                if (ImGui.Button("BMR AI ON")) plugin.CharacterLink.SetLinkedBmrAi(true);
+                ImGui.SameLine();
+                if (ImGui.Button("BMR AI OFF")) plugin.CharacterLink.SetLinkedBmrAi(false);
+            }
+            if (syncBmr && plugin.CharacterLink.BmrAiControlStatus.Length > 0)
+                ImGui.TextWrapped(plugin.CharacterLink.BmrAiControlStatus);
+            if (ImGui.Combo(Loc.L("BMRの戦闘担当", "BMR combat role"), ref bmrRole,
+                Loc.IsEnglish ? new[] { "Preserve existing BMR settings", "Movement only", "Movement and actions" }
+                    : new[] { "BMRの既存設定を維持（標準）", "移動のみ", "移動＋スキル回し" }, 3))
+            {
+                plugin.Configuration.BossModRole = (BossModCombatRole)bmrRole;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            ImGui.TextDisabled(Loc.L("標準ではForbidActionsを変更せず、BMR有効時はRSRを起動しません。",
+                "Default preserves ForbidActions and does not start RSR alongside BMR."));
+            ImGui.TextDisabled(Loc.L("移動のみ／移動＋スキル回しは一時変更し、終了時に復元します。",
+                "Explicit roles temporarily change ForbidActions and restore it on exit."));
+            ImGui.TextDisabled(Loc.L("RSR使用時はBMRを無効、または移動のみに設定。RSR稼働時の移動はAltMateが担当します。",
+                "For RSR, disable BMR or select movement only. AltMate handles movement while RSR runs."));
+            ImGui.TextDisabled(plugin.CharacterLink.BmrSettingStatus);
+            var useRsr = plugin.Configuration.UseRotationSolverReborn;
+            if (ImGui.Checkbox(Loc.IsEnglish ? "Rotation Solver Reborn (combat rotation)" : "Rotation Solver Reborn（攻撃ローテーション）", ref useRsr))
+            {
+                plugin.Configuration.UseRotationSolverReborn = useRsr;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            var ddDelay = plugin.Configuration.DeepDungeonCombatDelaySeconds;
+            ImGui.SetNextItemWidth(220 * ImGuiHelpers.GlobalScale);
+            if (ImGui.SliderFloat(Loc.L("DD：戦闘開始の待ち時間", "DD: combat start delay"), ref ddDelay, 0f, 15f, "%.1f s"))
+            {
+                plugin.Configuration.DeepDungeonCombatDelaySeconds = ddDelay;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            ImGui.TextDisabled(Loc.L("初期値3秒。待機中はAltMateの移動・戦闘連携を停止。0秒で無効。", "Default 3s. AltMate movement/combat pauses during the delay; 0 disables it."));
+            var stopDelay = plugin.Configuration.CombatStopDelaySeconds;
+            ImGui.SetNextItemWidth(220 * ImGuiHelpers.GlobalScale);
+            if (ImGui.SliderFloat(Loc.T("StopAfterCombat"), ref stopDelay, 0f, 15f,
+                    Plugin.CurrentConfiguration?.Language == "en" ? "%.1f sec" : "%.1f 秒"))
+            {
+                plugin.Configuration.CombatStopDelaySeconds = stopDelay;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            ImGui.TextDisabled($"{Loc.T("Status")}：{Loc.Status(GetDisplayedStatus(plugin.CharacterLink.CombatStatus, x => x.CombatStatus))}");
         }
-        var syncResidentialAethernet = plugin.Configuration.SyncResidentialAethernetEnabled;
-        if (ImGui.Checkbox(Loc.IsEnglish ? "Sync residential aethernet travel" : "住宅街のエーテライト移動を同期", ref syncResidentialAethernet))
+
+        if (ImGui.CollapsingHeader(Loc.L("フォロワーFPS制限", "Follower FPS limit") + "##link-fps"))
         {
-            plugin.Configuration.SyncResidentialAethernetEnabled = syncResidentialAethernet;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
+            ImGui.TextDisabled(Loc.L(
+                "リーダー側から、接続中のフォロワークライアントだけを制限します。リーダー自身は変更しません。",
+                "The leader limits connected follower clients only. The leader itself is not changed."));
+            var roleFps = plugin.Configuration.RoleBasedFpsEnabled;
+            if (plugin.CharacterLink.IsLeader &&
+                ImGui.Checkbox(Loc.L("フォロワーFPS制限を有効にする", "Enable follower FPS limit"), ref roleFps))
+            {
+                plugin.Configuration.RoleBasedFpsEnabled = roleFps;
+                plugin.SaveSharedSettings();
+                plugin.RoleBasedFps.ApplyNow();
+            }
+            else if (!plugin.CharacterLink.IsLeader)
+            {
+                ImGui.TextDisabled(roleFps
+                    ? Loc.L("リーダー側で有効になっています。", "Enabled by the leader.")
+                    : Loc.L("リーダー側で無効になっています。", "Disabled by the leader."));
+            }
+            if (roleFps && plugin.CharacterLink.IsLeader)
+            {
+                var followerFpsIndex = FpsLimitToIndex(plugin.Configuration.FollowerFpsLimit);
+                ImGui.SetNextItemWidth(120 * ImGuiHelpers.GlobalScale);
+                if (ImGui.Combo(Loc.L("フォロワー上限", "Follower limit"), ref followerFpsIndex, FpsLimitLabels(), 3))
+                {
+                    plugin.Configuration.FollowerFpsLimit = FpsIndexToLimit(followerFpsIndex);
+                    plugin.SaveSharedSettings();
+                    plugin.RoleBasedFps.ApplyNow();
+                }
+            }
+            ImGui.TextDisabled($"{Loc.T("Status")}：{Loc.Status(plugin.RoleBasedFps.Status)}");
         }
-        var syncZoneBoundary = plugin.Configuration.SyncZoneBoundaryEnabled;
-        if (ImGui.Checkbox(Loc.L("エリア境界の徒歩移動を同期", "Follow through zone boundaries"), ref syncZoneBoundary))
+
+        if (!plugin.CharacterLink.IsLeader)
         {
-            plugin.Configuration.SyncZoneBoundaryEnabled = syncZoneBoundary;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
+            if (ImGui.CollapsingHeader(Loc.L("動作テスト・診断", "Tests and diagnostics") + "##link-diagnostics"))
+            {
+                if (ImGui.Button(Loc.IsEnglish ? "Test follow" : "追従テスト"))
+                    plugin.CharacterLink.TestFollow();
+                ImGui.SameLine();
+                if (ImGui.Button(Loc.IsEnglish ? "Test pillion" : "相乗りテスト"))
+                    plugin.CharacterLink.TestRidePillion();
+                ImGui.SameLine();
+                ImGui.TextDisabled(Loc.IsEnglish ? "Runs one test on this follower." : "フォロワー側で1回だけ動作を試します。");
+                ImGui.TextDisabled($"{(Loc.IsEnglish ? "Diagnostic" : "診断")}：{plugin.CharacterLink.DiagnosticMessage}");
+            }
         }
-        var syncFcEstate = plugin.Configuration.SyncFreeCompanyEstateEnabled;
-        if (ImGui.Checkbox(Loc.IsEnglish ? "Sync FC estate teleport (Lifestream address travel)" : "FCハウステレポを同期（Lifestream住所移動）", ref syncFcEstate))
-        {
-            plugin.Configuration.SyncFreeCompanyEstateEnabled = syncFcEstate;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        ImGui.TextDisabled(plugin.CharacterLink.IsLifestreamLoaded
-            ? $"{Loc.L("移動同期", "Travel sync")}：{Loc.Status(GetDisplayedStatus(plugin.CharacterLink.GeneralTravelStatus, x => x.GeneralTravelStatus))}"
-            : Loc.L("移動同期：Lifestream未接続（両クライアントで有効にしてください）", "Travel sync: Lifestream not connected (enable it on both clients)"));
-        ImGui.TextDisabled($"{(Loc.IsEnglish ? "FC estate" : "FCハウス")}：{Loc.Status(GetDisplayedStatus(plugin.CharacterLink.HousingTravelStatus, x => x.HousingTravelStatus))}");
-        ImGui.Spacing();
-        var syncDuty = plugin.Configuration.SyncDutyCommenceEnabled;
-        if (ImGui.Checkbox(Loc.IsEnglish ? "Follower accepts duty commencement" : "フォロワーもコンテンツ突入を承認", ref syncDuty))
-        {
-            plugin.Configuration.SyncDutyCommenceEnabled = syncDuty;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        var acceptPartyInvite = plugin.Configuration.AutoAcceptPartyInviteEnabled;
-        if (ImGui.Checkbox(Loc.L("フォロワーがPT招待を自動承認", "Follower automatically accepts party invitations"), ref acceptPartyInvite))
-        {
-            plugin.Configuration.AutoAcceptPartyInviteEnabled = acceptPartyInvite;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        var syncTeleport = plugin.Configuration.SyncTeleportInvitationEnabled;
-        if (ImGui.Checkbox(Loc.IsEnglish ? "Automatically accept teleport invitations on follower" : "フォロワーに届いたテレポ勧誘を自動承認", ref syncTeleport))
-        {
-            plugin.Configuration.SyncTeleportInvitationEnabled = syncTeleport;
-            plugin.Configuration.Save();
-            plugin.CharacterLink.SettingsChanged();
-        }
-        ImGui.TextDisabled(Loc.IsEnglish ? "Only followers currently connected to the leader accept these prompts." : "リーダーへ接続中のフォロワーだけが、PT招待・コンテンツ突入・テレポ勧誘を承認します。");
-        ImGui.TextDisabled($"{Loc.T("Status")}：{Loc.Status(GetDisplayedStatus(plugin.CharacterLink.AreaSyncStatus, x => x.AreaSyncStatus))}");
 
         ImGui.Separator();
         ImGui.TextUnformatted($"{Loc.T("ConnectedClients")}：{plugin.CharacterLink.Peers.Length}");

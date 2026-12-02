@@ -27,6 +27,12 @@ internal static class FollowRegression
             new Vector3(1.4f, 0, -5), "third follower moves to the other side");
         Check(formation.Update(Vector3.Zero, Vector3.Zero, 0, 5, 300, formationSlot: 3).Target ==
             new Vector3(0, 0, -6.4f), "fourth follower moves to the next row");
+        var piledUp = new Vector3(0, 0, -2);
+        var nearbyCenter = new FollowController().Update(piledUp, Vector3.Zero, 0, 2, 0, true, 0);
+        var nearbySide = new FollowController().Update(piledUp, Vector3.Zero, 0, 2, 0, true, 1);
+        Check(!nearbyCenter.ShouldMove && nearbySide.ShouldMove &&
+            nearbySide.Target == new Vector3(-1.4f, 0, -2),
+            "nearby followers separate even when already within the follow distance");
         foreach (var dc in new[] { "Elemental", "Gaia", "Mana", "Meteor", "Dynamis", "Chaos", "Light", "Aether", "Primal", "Crystal" })
         {
             var types = Enumerable.Range(1, 30).Select(w => HousingPurchaseTypes.Resolve(dc, w)).ToArray();
