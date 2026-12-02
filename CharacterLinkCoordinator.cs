@@ -184,6 +184,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         followController = new FollowController();
         TryHookActions();
         TryHookTeleport();
+        TryHookPraetoriumInteraction();
         TryStartNetwork();
         Plugin.Framework.Update += OnFrameworkUpdate;
     }
@@ -657,7 +658,10 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                         linkedReturnRequested = true;
                     continue;
                 case "interact":
-                    if (state.ContentId == plugin.Configuration.LinkLeaderContentId &&
+                    if (plugin.Configuration.LinkEnabled && !runtimeStopped &&
+                        plugin.Configuration.SyncLeaderInteractionEnabled &&
+                        state.ContentId == plugin.Configuration.LinkLeaderContentId &&
+                        (state.TerritoryType == 0 || state.TerritoryType == Plugin.ClientState.TerritoryType) &&
                         state.InteractionSequence != 0 &&
                         state.InteractionSequence != lastReceivedInteractionSequence)
                     {
@@ -667,6 +671,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                         pendingInteractionTargetPosition = new Vector3(
                             state.InteractionTargetX, state.InteractionTargetY, state.InteractionTargetZ);
                         pendingInteractionExpiresUtc = DateTime.UtcNow.AddSeconds(
+                            IsPraetoriumObject(Plugin.ClientState.TerritoryType, state.InteractionTargetDataId) ? 40 :
                             IsOccultAetherytePosition(Plugin.ClientState.TerritoryType,
                                 pendingInteractionTargetPosition) ? 60 : 15);
                     }
@@ -850,11 +855,18 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             addon->YesButton->OwnerNode == null)
             return;
 
-        if (!IsLeader && plugin.Configuration.SyncLeaderInteractionEnabled &&
+        if (!IsLeader && plugin.Configuration.LinkEnabled && !runtimeStopped &&
+            plugin.Configuration.SyncLeaderInteractionEnabled &&
             DateTime.UtcNow <= linkedInteractionConfirmationExpiresUtc)
         {
+            if (praetoriumConfirmationTarget.Length > 0 &&
+                (Plugin.ClientState.TerritoryType != PraetoriumTerritory ||
+                 !addon->PromptText->NodeText.ToString().Contains(praetoriumConfirmationTarget,
+                     StringComparison.OrdinalIgnoreCase)))
+                return;
             addon->AtkUnitBase.FireCallbackInt(0);
             linkedInteractionConfirmationExpiresUtc = DateTime.MinValue;
+            praetoriumConfirmationTarget = string.Empty;
             LastAction = "リーダーと同じ移動確認を承認";
             return;
         }
@@ -2580,7 +2592,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
     private void UpdateLeaderInteractionBroadcast(DateTime now)
     {
         if (Plugin.Condition[ConditionFlag.InDeepDungeon] ||
-            !IsLeader || !plugin.Configuration.LinkEnabled ||
+            !IsLeader || !plugin.Configuration.LinkEnabled || runtimeStopped ||
             !plugin.Configuration.SyncLeaderInteractionEnabled)
         {
             leaderWasInInteraction = false;
@@ -2610,11 +2622,16 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         if (inInteraction && !leaderWasInInteraction &&
             observedInteractionTargetDataId != 0 &&
             now - observedInteractionTargetUtc <= TimeSpan.FromSeconds(2))
-            BroadcastInteraction();
+        {
+            if (praetoriumInteractionHook?.IsEnabled != true ||
+                !IsPraetoriumObject(Plugin.ClientState.TerritoryType, observedInteractionTargetDataId))
+                BroadcastInteraction(observedInteractionTargetDataId, observedInteractionTargetName,
+                    observedInteractionTargetPosition);
+        }
         leaderWasInInteraction = inInteraction;
     }
 
-    private void BroadcastInteraction()
+    private void BroadcastInteraction(uint dataId, string name, Vector3 position)
     {
         if (sender is null)
             return;
@@ -2630,12 +2647,13 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 LinkKey = plugin.Configuration.LocalLinkKey,
                 Kind = "interact",
                 ContentId = Plugin.PlayerState.ContentId,
+                TerritoryType = Plugin.ClientState.TerritoryType,
                 InteractionSequence = interactionSequence,
-                InteractionTargetDataId = observedInteractionTargetDataId,
-                InteractionTargetName = observedInteractionTargetName,
-                InteractionTargetX = observedInteractionTargetPosition.X,
-                InteractionTargetY = observedInteractionTargetPosition.Y,
-                InteractionTargetZ = observedInteractionTargetPosition.Z,
+                InteractionTargetDataId = dataId,
+                InteractionTargetName = name,
+                InteractionTargetX = position.X,
+                InteractionTargetY = position.Y,
+                InteractionTargetZ = position.Z,
             };
             var bytes = JsonSerializer.SerializeToUtf8Bytes(message);
             lock (senderLock)
@@ -2691,6 +2709,12 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             ClearPendingInteraction();
             return false;
         }
+        var praetoriumInteraction = IsPraetoriumObject(Plugin.ClientState.TerritoryType, pendingInteractionTargetDataId);
+        if (praetoriumInteraction && IsBlocked())
+        {
+            smoothFollow.Stop();
+            return true;
+        }
         if (Plugin.Condition.Any(ConditionFlag.Occupied, ConditionFlag.OccupiedInEvent,
                 ConditionFlag.OccupiedInQuestEvent, ConditionFlag.OccupiedInCutSceneEvent,
                 ConditionFlag.BetweenAreas, ConditionFlag.BetweenAreas51))
@@ -2720,7 +2744,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         }
 
         var distance = Vector3.Distance(local.Position, target.Position);
-        if (distance > 2.8f)
+        if (distance > (praetoriumInteraction ? 2f : 2.8f))
         {
             StopVnavRecovery();
             smoothFollow.Follow(target.Position - local.Position,
@@ -2738,6 +2762,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         Plugin.TargetManager.Target = target;
         lastInteractionAttemptUtc = now;
         linkedInteractionConfirmationExpiresUtc = now.AddSeconds(5);
+        praetoriumConfirmationTarget = praetoriumInteraction ? target.Name.TextValue : string.Empty;
         targetSystem->InteractWithObject(native, false);
         LastAction = $"リーダーと同じ対象を操作：{target.Name.TextValue}";
         ClearPendingInteraction();
@@ -3032,6 +3057,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         useActionHook?.Dispose();
         teleportHook?.Disable();
         teleportHook?.Dispose();
+        praetoriumInteractionHook?.Disable();
+        praetoriumInteractionHook?.Dispose();
         OnSelectYesnoClosed();
         Plugin.Framework.Update -= OnFrameworkUpdate;
         cancellation.Cancel();
