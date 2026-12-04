@@ -317,6 +317,7 @@ internal sealed class SharedConfigurationStore : IDisposable
         target.FollowStartDistance = incoming.FollowStartDistance;
         target.FollowMaxDistance = incoming.FollowMaxDistance;
         target.FollowNearby = incoming.FollowNearby;
+        target.DistanceOnlyFollowEnabled = incoming.DistanceOnlyFollowEnabled;
         target.SpreadFollowers = incoming.SpreadFollowers;
         target.PreferBossModFollow = incoming.PreferBossModFollow;
         target.VnavmeshStuckRecoveryEnabled = incoming.VnavmeshStuckRecoveryEnabled;
@@ -375,6 +376,8 @@ internal sealed class SharedConfigurationStore : IDisposable
         MergeOverrideChanges(target.CharacterFollowOverrides, current.CharacterFollowOverrides, baseline.CharacterFollowOverrides);
         MergeOverrideChanges(target.PairFollowOverrides, current.PairFollowOverrides, baseline.PairFollowOverrides);
         if (current.FollowNearby != baseline.FollowNearby) target.FollowNearby = current.FollowNearby;
+        if (current.DistanceOnlyFollowEnabled != baseline.DistanceOnlyFollowEnabled)
+            target.DistanceOnlyFollowEnabled = current.DistanceOnlyFollowEnabled;
         if (current.SpreadFollowers != baseline.SpreadFollowers) target.SpreadFollowers = current.SpreadFollowers;
         if (current.PreferBossModFollow != baseline.PreferBossModFollow) target.PreferBossModFollow = current.PreferBossModFollow;
         if (current.VnavmeshStuckRecoveryEnabled != baseline.VnavmeshStuckRecoveryEnabled) target.VnavmeshStuckRecoveryEnabled = current.VnavmeshStuckRecoveryEnabled;

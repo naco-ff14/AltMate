@@ -32,6 +32,7 @@ public sealed class Configuration : IPluginConfiguration
     public bool SyncSealedAreaTransferEnabled { get; set; } = true;
     public bool PauseLinkInCombat { get; set; } = true;
     public bool FollowNearby { get; set; }
+    public bool DistanceOnlyFollowEnabled { get; set; }
     public bool SpreadFollowers { get; set; } = true;
     public float FollowStartDistance { get; set; } = 5f;
     public float? FollowMaxDistance { get; set; }

@@ -2610,7 +2610,14 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             var trailRemaining = 0f;
             var onDutyTrail = useDutyTrail &&
                 dutyFollowTrail.TryGetTarget(local.Position, groundSpacing, out trailTarget, out trailRemaining);
-            var useAltMateFollow = useDutyTrail || spreadFollowers || maxSpacing > minSpacing;
+            // Preserve duty trails (including narrow corridors), combat, and mount handling.
+            var distanceOnly = FollowController.CanUseDistanceOnly(plugin.Configuration.DistanceOnlyFollowEnabled,
+                leader.InCombat || Plugin.Condition[ConditionFlag.InCombat],
+                leader.InDuty || IsInStableDutyTerritory(),
+                leader.Mounted || leader.Flying || Plugin.Condition[ConditionFlag.Mounted] ||
+                    Plugin.Condition[ConditionFlag.InFlight],
+                local.Position, leaderObject.Position, groundSpacing);
+            var useAltMateFollow = distanceOnly || useDutyTrail || spreadFollowers || maxSpacing > minSpacing;
             var followNearby = useDutyTrail || plugin.Configuration.FollowNearby;
             if (useAltMateFollow)
                 StopBmrFollow();
@@ -2618,7 +2625,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 leaderRotation, groundSpacing, nearby: followNearby,
                 lateralOffset: spreadFollowers ? positionSample.LateralOffset : 0f,
                 holdNearbyDistance: spreadFollowers && !useDutyTrail,
-                trailTarget: onDutyTrail ? trailTarget : null, trailRemaining: trailRemaining);
+                trailTarget: onDutyTrail ? trailTarget : null, trailRemaining: trailRemaining,
+                distanceOnly: distanceOnly);
             followState.Enter(follow.IsCatchingUp ? FollowState.CatchUp : FollowState.Following);
             if (!follow.ShouldMove) StopBmrFollow();
             if (follow.ShouldMove &&
@@ -2635,7 +2643,9 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             else if (follow.ShouldMove)
             {
                 smoothFollow.Follow(follow.Direction, follow.Strength);
-                LastAction = onDutyTrail
+                LastAction = distanceOnly
+                    ? $"距離だけ追従中（{distance:0.0}m）"
+                    : onDutyTrail
                     ? $"リーダーが通った経路を追従中（{distance:0.0}m）"
                     : spreadFollowers
                     ? $"他のフォロワーと間隔を取って追従中（{distance:0.0}m）"
@@ -2652,6 +2662,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 followState.ResetProgress();
                 LastAction = leader.Mounted
                     ? $"相乗りを再試行待ち（{distance:0.0}m）"
+                    : distanceOnly
+                        ? $"指定距離内で待機：距離だけ追従（{distance:0.0}m）"
                     : spreadFollowers
                         ? $"フォロワーごとの位置で待機（{distance:0.0}m）"
                     : followNearby

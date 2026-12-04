@@ -1782,6 +1782,16 @@ public sealed partial class MainWindow : Window
             }
             ImGui.TextDisabled(Loc.L("近くまで寄る：接近した側で停止。複数人なら距離をずらせます。",
                 "Nearby: stop on the approach side. Multiple followers can use different distances."));
+            var distanceOnly = plugin.Configuration.DistanceOnlyFollowEnabled;
+            if (ImGui.Checkbox(Loc.L("距離だけ追従（試験）", "Distance-only follow (experimental)"), ref distanceOnly))
+            {
+                plugin.Configuration.DistanceOnlyFollowEnabled = distanceOnly;
+                plugin.Configuration.Save();
+                plugin.CharacterLink.SettingsChanged();
+            }
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(Loc.L("コンテンツ外・非戦闘・徒歩の近距離のみ。後ろや横へ回り込まず、距離内なら移動しません。",
+                    "Only on foot nearby, outside duties and combat. Holds position within range without circling behind or sideways."));
             var spreadFollowers = plugin.Configuration.SpreadFollowers;
             if (ImGui.Checkbox(Loc.L("複数のフォロワーの位置をずらす", "Spread out multiple followers"), ref spreadFollowers))
             {

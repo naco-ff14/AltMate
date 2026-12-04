@@ -13,7 +13,12 @@ internal sealed class FollowController
     private const float ResumeRadius = 0.65f;
     private const float CatchUpStartDistance = 3.0f;
     private const float FullSpeedDistance = 10.0f;
+    private const float DistanceOnlyStartMargin = 0.55f;
+    private const float DistanceOnlyMaxExtraRange = 6f;
+    private const float DistanceOnlyMaxHeightDelta = 0.65f;
     private bool moving;
+    private bool distanceOnlyMoving;
+    private long lastDistanceOnlyTick = -1;
     private bool catchingUpToLeader;
     private Vector3 previousLeader;
     private Vector3 velocity;
@@ -29,12 +34,55 @@ internal sealed class FollowController
         return minimum + index * minimumGap + extra * (index + sample) / count;
     }
 
+    internal static bool CanUseDistanceOnly(bool enabled, bool inCombat, bool inDuty,
+        bool mounted, Vector3 followerPosition, Vector3 leaderPosition, float spacing)
+    {
+        if (!enabled || inCombat || inDuty || mounted) return false;
+        var offset = leaderPosition - followerPosition;
+        var maxRange = MathF.Max(0.5f, spacing) + DistanceOnlyMaxExtraRange;
+        return MathF.Abs(offset.Y) <= DistanceOnlyMaxHeightDelta &&
+            offset.X * offset.X + offset.Z * offset.Z <= maxRange * maxRange;
+    }
+
+    private FollowDecision UpdateDistanceOnly(Vector3 followerPosition, Vector3 leaderPosition,
+        float spacing, long now)
+    {
+        if (lastDistanceOnlyTick < 0 || now < lastDistanceOnlyTick || now - lastDistanceOnlyTick > 500)
+            distanceOnlyMoving = false;
+        lastDistanceOnlyTick = now;
+
+        var toward = leaderPosition - followerPosition;
+        toward.Y = 0;
+        var distance = toward.Length();
+        var excess = distance - MathF.Max(0.5f, spacing);
+        distanceOnlyMoving = distanceOnlyMoving ? excess > 0f : excess >= DistanceOnlyStartMargin;
+        if (!distanceOnlyMoving)
+            return new FollowDecision(false, followerPosition, Vector3.Zero, 0f, false, 0f);
+
+        // Approach the nearest point on the distance ring, independent of leader facing.
+        var offset = toward * (excess / distance);
+        var strength = 0.35f + 0.65f * Math.Clamp(excess / DistanceOnlyMaxExtraRange, 0f, 1f);
+        return new FollowDecision(true, followerPosition + offset, offset, strength, false, excess);
+    }
+
     internal FollowDecision Update(Vector3 followerPosition, Vector3 leaderPosition,
         float leaderRotation, float spacing, long now = -1, bool nearby = false,
         float lateralOffset = 0f, bool holdNearbyDistance = false,
-        Vector3? trailTarget = null, float trailRemaining = 0f)
+        Vector3? trailTarget = null, float trailRemaining = 0f, bool distanceOnly = false)
     {
         now = now < 0 ? Environment.TickCount64 : now;
+        if (distanceOnly && !trailTarget.HasValue)
+        {
+            // Do not carry the ordinary pursuit or velocity state into or out of this mode.
+            moving = false;
+            catchingUpToLeader = false;
+            velocity = Vector3.Zero;
+            previousTick = -1;
+            return UpdateDistanceOnly(followerPosition, leaderPosition, spacing, now);
+        }
+
+        distanceOnlyMoving = false;
+        lastDistanceOnlyTick = -1;
         if (previousTick >= 0 && now > previousTick && now - previousTick <= 500)
         {
             var seconds = (now - previousTick) / 1000f;
@@ -98,6 +146,8 @@ internal sealed class FollowController
         catchingUpToLeader = false;
         velocity = Vector3.Zero;
         previousTick = -1;
+        distanceOnlyMoving = false;
+        lastDistanceOnlyTick = -1;
     }
 }
 

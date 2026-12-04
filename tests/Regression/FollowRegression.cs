@@ -49,6 +49,36 @@ internal static class FollowRegression
         Check(!near.Update(new Vector3(2, 0, 0), Vector3.Zero, 3, 5, 100, true).ShouldMove, "leader turning does not circle");
         var approach = near.Update(new Vector3(10, 0, 0), Vector3.Zero, 0, 5, 200, true);
         Check(approach.ShouldMove && approach.Target == new Vector3(5, 0, 0), "nearby approaches nearest boundary");
+        Check(!new Configuration().DistanceOnlyFollowEnabled, "distance-only mode defaults off");
+        var leash = new FollowController();
+        FollowDecision Step(float x, float rotation, long time) => leash.Update(
+            new Vector3(x, 0, 0), Vector3.Zero, rotation, 3f, time,
+            lateralOffset: 0.4f, holdNearbyDistance: true, distanceOnly: true);
+        Check(!Step(2, 0, 0).ShouldMove && !Step(2, MathF.PI, 50).ShouldMove,
+            "distance-only does not back out or orbit after the leader turns");
+        Check(!Step(3.4f, 0, 100).ShouldMove, "distance-only ignores small boundary jitter");
+        var pull = Step(4, 0, 150);
+        Check(pull.ShouldMove && pull.Target == Step(4, MathF.PI, 200).Target &&
+            pull.Target == new Vector3(3, 0, 0), "distance-only approaches the boundary on the current side");
+        Check(Step(3.2f, 0, 250).ShouldMove && !Step(3, 0, 300).ShouldMove &&
+            !Step(3.2f, 0, 350).ShouldMove, "distance-only uses distinct start and stop thresholds");
+        Check(Step(4, 0, 400).ShouldMove && !Step(3.2f, 0, 1000).ShouldMove,
+            "distance-only does not resume stale movement after a pause");
+        Check(Step(4, 0, 1050).ShouldMove, "distance-only restarts on a fresh departure");
+        leash.Reset();
+        Check(!Step(3.2f, 0, 1100).ShouldMove, "explicit reset discards distance-only chase state");
+        Check(FollowController.CanUseDistanceOnly(true, false, false, false, Vector3.Zero, new Vector3(4, 0, 0), 3),
+            "nearby outdoor on-foot follower can use distance-only");
+        Check(!FollowController.CanUseDistanceOnly(false, false, false, false, Vector3.Zero, new Vector3(4, 0, 0), 3) &&
+            !FollowController.CanUseDistanceOnly(true, true, false, false, Vector3.Zero, new Vector3(4, 0, 0), 3) &&
+            !FollowController.CanUseDistanceOnly(true, false, true, false, Vector3.Zero, new Vector3(4, 0, 0), 3) &&
+            !FollowController.CanUseDistanceOnly(true, false, false, true, Vector3.Zero, new Vector3(4, 0, 0), 3) &&
+            !FollowController.CanUseDistanceOnly(true, false, false, false, Vector3.Zero, new Vector3(4, 1, 0), 3) &&
+            !FollowController.CanUseDistanceOnly(true, false, false, false, Vector3.Zero, new Vector3(20, 0, 0), 3),
+            "disabled mode, combat, duties, mounts, height differences and long range retain ordinary follow");
+        var waypoint = new Vector3(0, 0, 4);
+        Check(leash.Update(Vector3.Zero, Vector3.UnitX, 0, 3f, 1150, trailTarget: waypoint, distanceOnly: true).Target == waypoint,
+            "an explicit trail waypoint has priority over distance-only");
         var samples = new[] { 2UL, 3UL, 4UL }.Select(id => FollowOverrides.SamplePosition(id, 1)).ToArray();
         Check(samples.Select(x => x.DistanceFraction).Distinct().Count() == 3, "followers sample different distances");
         Check(samples[0] == FollowOverrides.SamplePosition(2, 1), "follow spacing is stable for the same pair");
