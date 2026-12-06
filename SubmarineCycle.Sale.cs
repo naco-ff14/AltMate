@@ -21,6 +21,7 @@ internal sealed unsafe partial class SubmarineCycle
     private const uint HaveRetainerSellItem = 5;
     private bool restoreRetainerAutomation;
     private bool saleFinished;
+    private long dismissConfirmationUntil;
     private ulong selectedRetainerId;
     private long nextRetainerDialogueAt;
     private SellItemDelegate? sellItem;
@@ -167,6 +168,7 @@ internal sealed unsafe partial class SubmarineCycle
         interactionTarget = bell.EntityId;
         pendingInventoryChange = null;
         saleFinished = false;
+        dismissConfirmationUntil = 0;
         selectedRetainerId = 0;
         nextRetainerDialogueAt = 0;
     }
@@ -272,6 +274,27 @@ internal sealed unsafe partial class SubmarineCycle
             pendingInventoryChange = null;
         }
 
+        if (VisibleAddon("SelectYesno"))
+        {
+            Status = $"{current.Name} — 確認画面の手動操作待ち";
+            var dialog = (AddonSelectYesno*)ReadyAddon("SelectYesno");
+            if (!saleFinished || sold.Count == 0 || selectedRetainerId == 0 ||
+                dismissConfirmationUntil <= Environment.TickCount64 || dialog == null ||
+                dialog->PromptText == null || dialog->YesButton == null || !dialog->YesButton->IsEnabled) return;
+
+            const string expected = "リテイナーを帰すと売却依頼アイテムの買い戻しができなくなりますが、よろしいですか？";
+            var prompt = string.Concat(dialog->PromptText->NodeText.ToString().Where(c => !char.IsWhiteSpace(c)));
+            if (!string.Equals(prompt, expected, StringComparison.Ordinal))
+            {
+                dismissConfirmationUntil = 0;
+                return;
+            }
+            dismissConfirmationUntil = 0;
+            Status = $"{current.Name} — 買い戻し終了を確認・リテイナーの帰還待ち";
+            dialog->AtkUnitBase.FireCallbackInt(0);
+            return;
+        }
+
         var retainer = AgentModule.Instance()->GetAgentByInternalId(AgentId.Retainer);
         var inventoryOpen = ReadyAddon("InventoryRetainer") != null || ReadyAddon("InventoryRetainerLarge") != null;
         if (!inventoryOpen)
@@ -286,13 +309,17 @@ internal sealed unsafe partial class SubmarineCycle
                     Status = $"{current.Name} — 「{action}」がメニューに見つかりません";
                     return;
                 }
+                if (saleFinished) dismissConfirmationUntil = Environment.TickCount64 + 15000;
                 nextRetainerDialogueAt = Environment.TickCount64 + 1000;
                 Status = $"{current.Name} — 「{action}」選択済み・画面切替待ち";
                 return;
             }
             var list = ReadyAddon("RetainerList");
             if (saleFinished && list != null)
+            {
+                dismissConfirmationUntil = 0;
                 list->FireCallbackInt(-1);
+            }
             else if (selectedRetainerId != 0 && VisibleAddon("Talk"))
             {
                 Status = $"{current.Name} — リテイナーの会話を進めています";
