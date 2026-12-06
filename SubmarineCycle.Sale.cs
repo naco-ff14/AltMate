@@ -243,6 +243,56 @@ internal sealed unsafe partial class SubmarineCycle
         nextRetainerDialogueAt = now + 600;
     }
 
+    private bool HandleBuybackDialog()
+    {
+        const string expected = "リテイナーを帰すと売却依頼アイテムの買い戻しができなくなりますが、よろしいですか?";
+        static string Clean(string value) => string.Concat(value.Where(c =>
+            !char.IsWhiteSpace(c) && !char.IsControl(c) && char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format))
+            .Replace('？', '?');
+
+        var now = Environment.TickCount64;
+        var visible = false;
+        for (var i = 1; i <= 99; i++)
+        {
+            var unit = (AtkUnitBase*)Plugin.GameGui.GetAddonByName("SelectYesno", i).Address;
+            if (unit == null) break;
+            if (!unit->IsVisible) continue;
+            visible = true;
+            if (!saleFinished || sold.Count == 0 || selectedRetainerId == 0)
+            {
+                Status = $"{current.Name} — 売却完了前の確認・手動操作待ち";
+                return true;
+            }
+            if (now >= dismissConfirmationUntil)
+            {
+                Status = $"{current.Name} — 帰還確認の受付時間外・手動操作待ち";
+                return true;
+            }
+            Status = $"{current.Name} — 買い戻し確認文の読み込み待ち";
+            if (!unit->IsReady) continue;
+            var node = unit->GetTextNodeById(2);
+            if (node == null) continue;
+            var prompt = Clean(node->NodeText.ToString());
+            if (prompt.Length == 0) continue;
+            if (prompt != expected)
+            {
+                Status = $"{current.Name} — 買い戻し確認文と不一致・手動操作待ち";
+                continue;
+            }
+            var dialog = (AddonSelectYesno*)unit;
+            Status = $"{current.Name} — 買い戻し確認の「はい」有効化待ち";
+            if (dialog->YesButton == null || !dialog->YesButton->IsEnabled) return true;
+            if (now < nextBuybackClick) return true;
+            nextBuybackClick = now + 1500;
+            Status = $"{current.Name} — 買い戻し終了を確認・帰還待ち";
+            unit->FireCallbackInt(0);
+            return true;
+        }
+        return visible;
+    }
+
+    private long nextBuybackClick;
+
     private void UpdateSale()
     {
         if (saleFinished && !Plugin.Condition[ConditionFlag.OccupiedSummoningBell])
@@ -274,26 +324,7 @@ internal sealed unsafe partial class SubmarineCycle
             pendingInventoryChange = null;
         }
 
-        if (VisibleAddon("SelectYesno"))
-        {
-            Status = $"{current.Name} — 確認画面の手動操作待ち";
-            var dialog = (AddonSelectYesno*)ReadyAddon("SelectYesno");
-            if (!saleFinished || sold.Count == 0 || selectedRetainerId == 0 ||
-                dismissConfirmationUntil <= Environment.TickCount64 || dialog == null ||
-                dialog->PromptText == null || dialog->YesButton == null || !dialog->YesButton->IsEnabled) return;
-
-            const string expected = "リテイナーを帰すと売却依頼アイテムの買い戻しができなくなりますが、よろしいですか？";
-            var prompt = string.Concat(dialog->PromptText->NodeText.ToString().Where(c => !char.IsWhiteSpace(c)));
-            if (!string.Equals(prompt, expected, StringComparison.Ordinal))
-            {
-                dismissConfirmationUntil = 0;
-                return;
-            }
-            dismissConfirmationUntil = 0;
-            Status = $"{current.Name} — 買い戻し終了を確認・リテイナーの帰還待ち";
-            dialog->AtkUnitBase.FireCallbackInt(0);
-            return;
-        }
+        if (HandleBuybackDialog()) return;
 
         var retainer = AgentModule.Instance()->GetAgentByInternalId(AgentId.Retainer);
         var inventoryOpen = ReadyAddon("InventoryRetainer") != null || ReadyAddon("InventoryRetainerLarge") != null;
@@ -347,6 +378,8 @@ internal sealed unsafe partial class SubmarineCycle
         if (goal.Key.Id == 0)
         {
             saleFinished = true;
+            // Closing the inventory can lead directly to the warning without a menu callback.
+            dismissConfirmationUntil = Environment.TickCount64 + 15000;
             retainer->Hide();
             return;
         }
