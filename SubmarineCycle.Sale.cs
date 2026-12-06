@@ -1,4 +1,5 @@
 using System;
+using FFXIVClientStructs.FFXIV.Client.UI;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -202,8 +203,27 @@ internal sealed unsafe partial class SubmarineCycle
         }
     }
 
-    private static bool SelectRetainerOption(uint textId) =>
-        SelectMenu(Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Addon>().GetRow(textId).Text.ToString().Trim());
+    private static bool SelectRetainerOption(bool dismiss)
+    {
+        var addon = (AddonSelectString*)ReadyAddon("SelectString");
+        if (addon == null) return false;
+        var menu = &addon->PopupMenu.PopupMenu;
+        if (menu->EntryNames == null) return false;
+        var label = dismiss ? "リテイナーを帰す" : "アイテムの受け渡し";
+        for (var i = 0; i < menu->EntryCount; i++)
+        {
+            var text = menu->EntryNames[i].ToString().Trim();
+            if (!text.StartsWith(label, StringComparison.Ordinal)) continue;
+            var suffix = text[label.Length..].TrimStart();
+            if (suffix.Length != 0 && (dismiss || !suffix.StartsWith("[預託中") && !suffix.StartsWith("［預託中"))) continue;
+            addon->AtkUnitBase.FireCallbackInt(i);
+            return true;
+        }
+        // Keep localized matching for other clients.
+        var row = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Addon>().GetRow(dismiss ? 2383u : 2378u);
+        var localized = row.Text.ToString().Trim();
+        return localized.Length > 0 && SelectMenu(localized);
+    }
 
     private void AdvanceRetainerDialogue()
     {
@@ -253,39 +273,43 @@ internal sealed unsafe partial class SubmarineCycle
             pendingInventoryChange = null;
         }
 
-        // Once the retainer's action menu appears, stop clicking the Talk addon.
-        // Select the inventory transfer option first; the Talk addon can remain visible
-        // behind SelectString after the dialogue has completed.
-        if (selectedRetainerId != 0 && ReadyAddon("SelectString") != null)
-        {
-            Status = $"{current.Name} — リテイナーの所持品を開いています";
-            if (SelectRetainerOption(2378)) return;
-            return;
-        }
-
-        if (selectedRetainerId != 0 && VisibleAddon("Talk"))
-        {
-            Status = $"{current.Name} — リテイナーの会話を進めています";
-            AdvanceRetainerDialogue();
-            return;
-        }
-
         var retainer = AgentModule.Instance()->GetAgentByInternalId(AgentId.Retainer);
         var inventoryOpen = ReadyAddon("InventoryRetainer") != null || ReadyAddon("InventoryRetainerLarge") != null;
-        var list = ReadyAddon("RetainerList");
-        if (saleFinished)
+        if (!inventoryOpen)
         {
-            if (inventoryOpen && retainer != null && retainer->IsAgentActive())
-                retainer->Hide();
-            else if (!SelectRetainerOption(2383) && list != null)
+            if (selectedRetainerId != 0 && VisibleAddon("SelectString"))
+            {
+                var action = saleFinished ? "リテイナーを帰す" : "アイテムの受け渡し";
+                Status = $"{current.Name} — 「{action}」の選択待ち";
+                if (ReadyAddon("SelectString") == null || Environment.TickCount64 < nextRetainerDialogueAt) return;
+                if (!SelectRetainerOption(saleFinished))
+                {
+                    Status = $"{current.Name} — 「{action}」がメニューに見つかりません";
+                    return;
+                }
+                nextRetainerDialogueAt = Environment.TickCount64 + 1000;
+                Status = $"{current.Name} — 「{action}」選択済み・画面切替待ち";
+                return;
+            }
+            var list = ReadyAddon("RetainerList");
+            if (saleFinished && list != null)
                 list->FireCallbackInt(-1);
+            else if (selectedRetainerId != 0 && VisibleAddon("Talk"))
+            {
+                Status = $"{current.Name} — リテイナーの会話を進めています";
+                AdvanceRetainerDialogue();
+            }
+            else if (selectedRetainerId == 0 && list != null)
+                SelectFirstAvailableRetainer(list);
+            else
+                Status = $"{current.Name} — リテイナー画面の表示待ち";
             return;
         }
-
-        if (!inventoryOpen || retainer == null || !retainer->IsAgentActive())
+        Status = $"{current.Name} — 所持品の読み込み待ち";
+        if (retainer == null || !retainer->IsAgentActive()) return;
+        if (saleFinished)
         {
-            if (!SelectRetainerOption(2378) && list != null)
-                SelectFirstAvailableRetainer(list);
+            retainer->Hide();
             return;
         }
         var manager = RetainerManager.Instance();
