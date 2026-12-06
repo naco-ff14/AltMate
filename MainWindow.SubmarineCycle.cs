@@ -41,6 +41,8 @@ public sealed partial class MainWindow
             ImGui.EndDisabled();
         }
         if (cycle.Status.Length > 0) ImGui.TextWrapped(cycle.Status);
+        ImGui.TextWrapped(Loc.L("帰還済みの潜水艦がいるキャラだけ処理します。未帰還や時刻未記録のキャラはスキップします。",
+            "Only characters with returned submarines are processed. Characters without a returned voyage or recorded return times are skipped."));
         ImGui.TextWrapped(Loc.L(
             "AutoRetainerで潜水艦の自動再出航をオン、マルチモードと航海後の自動売却・破棄をオフにしてください。FC宅への遠距離移動にはLifestreamのFC宅登録を使用します。",
             "Enable submarine auto-resend in AutoRetainer and turn off Multi Mode and automatic selling/discarding after voyages. Remote FC travel uses the Lifestream estate registration."));

@@ -26,6 +26,9 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     private Stage stage;
     private long deadline;
     private long nextTick;
+    private long nextApproachAt;
+    private long nextHouseDoorAttemptAt;
+    private int houseDoorAttempts;
     private bool requested;
     private bool moving;
     private bool panelSeen;
@@ -136,14 +139,6 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
             var active = RequireCharacter(Plugin.PlayerState.ContentId);
             if (characters.Length == 0 || characters.Any(x => x.Account != active.Account))
                 throw new InvalidOperationException("現在と同じサービスアカウントのキャラを選択してください。");
-            foreach (var character in characters)
-            {
-                var data = ReadOffline(character.Id);
-                if ((data is null || data.EnabledSubs.Count == 0))
-                    throw new InvalidOperationException($"{character.Name}の潜水艦をAutoRetainerで有効にしてください。");
-                if (data.EnabledAirships.Count > 0)
-                    throw new InvalidOperationException($"{character.Name}の飛空艇自動処理をAutoRetainerで無効にしてください。");
-            }
             sellItems = plugin.Configuration.SubmarineCycleSellItems.ToHashSet();
             if (sellItems.Count > 0)
                 InitializeSell();
@@ -176,11 +171,6 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
 
     private void Advance()
     {
-        if (!queue.TryDequeue(out current))
-        {
-            Stop("選択したキャラクターの周回が完了しました。");
-            return;
-        }
         rewards.Clear();
         sold.Clear();
         voyages.Clear();
@@ -192,7 +182,30 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         voyageWorkSeen = false;
         workshopMovementRequested = false;
         housingTeleportRequested = false;
-        Enter(Stage.Login, 180);
+        while (queue.TryDequeue(out current))
+        {
+            var data = ReadOffline(current.Id);
+            if (data is null || data.EnabledSubs.Count == 0)
+            {
+                SaveReport("スキップ：有効な潜水艦がありません");
+                continue;
+            }
+
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var recorded = data.OfflineSubmarineData
+                .Where(vessel => vessel.ReturnTime != 0 && data.EnabledSubs.Contains(vessel.Name)).ToArray();
+            if (!recorded.Any(vessel => vessel.ReturnTime <= now))
+            {
+                SaveReport(recorded.Length == 0 ? "スキップ：帰還時刻の記録がありません" : "スキップ：まだ帰還していません");
+                continue;
+            }
+
+            if (data.EnabledAirships.Count > 0)
+                throw new InvalidOperationException($"{current.Name}の飛空艇自動処理をAutoRetainerで無効にしてください。");
+            Enter(Stage.Login, 180);
+            return;
+        }
+        Stop("選択したキャラクターの確認が完了しました。");
     }
 
     private void Enter(Stage value, int timeoutSeconds = 90)
@@ -202,6 +215,9 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         deadline = Environment.TickCount64 + timeoutSeconds * 1000L;
         requested = false;
         interactionTarget = 0;
+        nextApproachAt = 0;
+        nextHouseDoorAttemptAt = 0;
+        houseDoorAttempts = 0;
         Status = $"{current.Name} — {value switch
         {
             Stage.Login => "ログイン待ち",
@@ -292,14 +308,44 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         }
 
         if (requested && interactionTarget != 0 && ConfirmHouseEntry()) return;
-        if (Occupied || requested) return;
-        if (housing->IsOutside() && SameEstate(owned, housing->GetCurrentHouseId()))
+        if (requested && interactionTarget != 0 && !Occupied &&
+            Environment.TickCount64 >= nextHouseDoorAttemptAt)
         {
-            var entrance = FindNamedObject(2002737, 2002739);
+            if (houseDoorAttempts >= 3)
+                throw new InvalidOperationException("FCハウスの玄関を操作しましたが、入室確認が表示されませんでした。");
+            requested = false;
+        }
+        if (Occupied || requested) return;
+        var inOwnedWard = housing->IsOutside() && Plugin.PlayerState.CurrentWorld.RowId == owned.WorldId &&
+            Plugin.ClientState.TerritoryType == owned.TerritoryTypeId && housing->GetCurrentWard() == owned.WardIndex;
+        var atOwnedPlot = housing->IsOutside() && (SameEstate(owned, housing->GetCurrentHouseId()) ||
+            (inOwnedWard && housing->GetCurrentPlot() == owned.PlotIndex));
+        var playerPosition = Plugin.ObjectTable.LocalPlayer!.Position;
+        var plotEntrance = inOwnedWard
+            ? Plugin.PluginInterface.GetIpcSubscriber<uint, int, Vector3?>("Lifestream.GetPlotEntrance")
+                .InvokeFunc(owned.TerritoryTypeId, owned.PlotIndex)
+            : null;
+        var isNearOwnedEntrance = plotEntrance is { } plot && Vector3.DistanceSquared(playerPosition, plot) <= 35f * 35f;
+        if (atOwnedPlot || isNearOwnedEntrance || (housingTeleportRequested && plotEntrance.HasValue))
+        {
+            var entrance = plotEntrance is { } anchor
+                ? FindNamedObject(anchor, 20f, 2002737, 2002739)
+                : FindNamedObject(2002737, 2002739);
             if (entrance is not null)
             {
-                requested = ApproachAndInteract(entrance);
-                if (requested) interactionTarget = entrance.EntityId;
+                requested = ApproachAndInteract(entrance, interactionRange: 4f, checkLineOfSight: false);
+                if (requested)
+                {
+                    interactionTarget = entrance.EntityId;
+                    houseDoorAttempts++;
+                    nextHouseDoorAttemptAt = Environment.TickCount64 + 2500;
+                }
+                return;
+            }
+            if (plotEntrance is { } destination)
+            {
+                if (Vector3.DistanceSquared(playerPosition, destination) > 9f)
+                    Approach(destination);
                 return;
             }
         }
@@ -421,27 +467,34 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         plugin.SaveSharedSettings();
     }
 
-    private static IGameObject? FindNamedObject(params uint[] ids)
+    private static IGameObject? FindNamedObject(params uint[] ids) =>
+        FindNamedObject(Plugin.ObjectTable.LocalPlayer!.Position, float.PositiveInfinity, ids);
+
+    private static IGameObject? FindNamedObject(Vector3 position, float range, params uint[] ids)
     {
         var names = Plugin.DataManager.GetExcelSheet<EObjName>();
         var wanted = ids.Select(id => names.GetRow(id).Singular.ToString()).ToArray();
-        var position = Plugin.ObjectTable.LocalPlayer!.Position;
         return Plugin.ObjectTable.Where(x => x.IsTargetable && x.ObjectKind == ObjectKind.EventObj &&
+                 Vector3.DistanceSquared(x.Position, position) <= range * range &&
                  (ids.Contains(x.BaseId) || wanted.Contains(x.Name.TextValue, StringComparer.OrdinalIgnoreCase)))
             .OrderBy(x => Vector3.DistanceSquared(x.Position, position)).FirstOrDefault();
     }
 
     private void Approach(Vector3 position)
     {
-        if (Call("vnavmesh.Path.IsRunning") || Call("vnavmesh.SimpleMove.PathfindInProgress") ||
+        var now = Environment.TickCount64;
+        if (now < nextApproachAt ||
+            Call("vnavmesh.Path.IsRunning") || Call("vnavmesh.SimpleMove.PathfindInProgress") ||
             !Call("vnavmesh.Nav.IsReady")) return;
+        nextApproachAt = now + 1500;
         moving = Plugin.PluginInterface.GetIpcSubscriber<Vector3, bool, float, bool>(
             "vnavmesh.SimpleMove.PathfindAndMoveCloseTo").InvokeFunc(position, false, 2f);
     }
 
-    private bool ApproachAndInteract(IGameObject target)
+    private bool ApproachAndInteract(IGameObject target, float interactionRange = 3f, bool checkLineOfSight = true)
     {
-        if (Vector3.DistanceSquared(Plugin.ObjectTable.LocalPlayer!.Position, target.Position) > 9f)
+        if (Vector3.DistanceSquared(Plugin.ObjectTable.LocalPlayer!.Position, target.Position) >
+            interactionRange * interactionRange)
         {
             Approach(target.Position);
             return false;
@@ -450,7 +503,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         var system = TargetSystem.Instance();
         if (system == null || target.Address == nint.Zero) return false;
         Plugin.TargetManager.Target = target;
-        system->InteractWithObject((NativeObject*)target.Address, true);
+        system->InteractWithObject((NativeObject*)target.Address, checkLineOfSight);
         return true;
     }
 
