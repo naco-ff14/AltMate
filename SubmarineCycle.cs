@@ -10,6 +10,7 @@ using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.Control;
 using FFXIVClientStructs.FFXIV.Client.UI;
+using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using Lumina.Excel.Sheets;
 using NativeObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
@@ -294,8 +295,16 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     {
         var housing = HousingManager.Instance();
         var owned = HousingManager.GetOwnedHouseId(EstateType.FreeCompanyEstate);
-        if (housing == null || owned.WorldId == 0) return;
-        if (Call("Lifestream.IsBusy")) return;
+        if (housing == null || owned.WorldId == 0)
+        {
+            Status = $"{current.Name} — 所属FC宅の住所を確認中";
+            return;
+        }
+        if (Call("Lifestream.IsBusy"))
+        {
+            Status = $"{current.Name} — Lifestreamの移動完了待ち";
+            return;
+        }
         if (housing->IsInside() && SameEstate(owned, housing->GetCurrentIndoorHouseId()))
         {
             Enter(housing->IsInWorkshop() ? Stage.Panel : Stage.Workshop);
@@ -315,7 +324,11 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
                 throw new InvalidOperationException("FCハウスの玄関を操作しましたが、入室確認が表示されませんでした。");
             requested = false;
         }
-        if (Occupied || requested) return;
+        if (Occupied || requested)
+        {
+            Status = $"{current.Name} — {(requested ? "玄関の入室確認待ち" : "操作可能になるまで待機")}";
+            return;
+        }
         var inOwnedWard = housing->IsOutside() && Plugin.PlayerState.CurrentWorld.RowId == owned.WorldId &&
             Plugin.ClientState.TerritoryType == owned.TerritoryTypeId && housing->GetCurrentWard() == owned.WardIndex;
         var atOwnedPlot = housing->IsOutside() && (SameEstate(owned, housing->GetCurrentHouseId()) ||
@@ -325,14 +338,21 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
             ? Plugin.PluginInterface.GetIpcSubscriber<uint, int, Vector3?>("Lifestream.GetPlotEntrance")
                 .InvokeFunc(owned.TerritoryTypeId, owned.PlotIndex)
             : null;
+        var houseMarker = inOwnedWard ? FindFreeCompanyHouseMarker() : null;
         var isNearOwnedEntrance = plotEntrance is { } plot && Vector3.DistanceSquared(playerPosition, plot) <= 35f * 35f;
-        if (atOwnedPlot || isNearOwnedEntrance || (housingTeleportRequested && plotEntrance.HasValue))
+        var isNearHouseMarker = houseMarker is { } marker &&
+            HorizontalDistanceSquared(playerPosition, marker) <= 35f * 35f;
+        if (atOwnedPlot || isNearOwnedEntrance || isNearHouseMarker ||
+            (housingTeleportRequested && (plotEntrance.HasValue || houseMarker.HasValue)))
         {
-            var entrance = plotEntrance is { } anchor
-                ? FindNamedObject(anchor, 20f, 2002737, 2002739)
-                : FindNamedObject(2002737, 2002739);
+            var entrance = houseMarker is { } building
+                ? FindNamedObject(building, 22f, true, 2002737, 2002739)
+                : plotEntrance is { } anchor
+                    ? FindNamedObject(anchor, 20f, 2002737, 2002739)
+                    : FindNamedObject(playerPosition, 18f, 2002737, 2002739);
             if (entrance is not null)
             {
+                Status = $"{current.Name} — 玄関へ接近中（{Vector3.Distance(playerPosition, entrance.Position):0.0}m）";
                 requested = ApproachAndInteract(entrance, interactionRange: 4f, checkLineOfSight: false);
                 if (requested)
                 {
@@ -342,17 +362,40 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
                 }
                 return;
             }
-            if (plotEntrance is { } destination)
+            if (plotEntrance is { } destination && Vector3.DistanceSquared(playerPosition, destination) > 9f)
             {
-                if (Vector3.DistanceSquared(playerPosition, destination) > 9f)
-                    Approach(destination);
-                return;
+                Status = $"{current.Name} — FC宅の敷地入口へ接近中";
+                Approach(destination);
             }
+            else
+            {
+                Status = $"{current.Name} — FC宅の玄関が見つかるまで待機中";
+            }
+            return;
         }
-        if (housingTeleportRequested) return;
+        if (housingTeleportRequested)
+        {
+            Status = $"{current.Name} — FCテレポ後、所属FC宅の区画を確認中";
+            return;
+        }
         if (!Plugin.CommandManager.ProcessCommand("/li ws"))
             throw new InvalidOperationException("LifestreamでFC地下工房への移動を開始できません。");
         housingTeleportRequested = true;
+    }
+
+    private static Vector3? FindFreeCompanyHouseMarker()
+    {
+        var hud = AgentHUD.Instance();
+        if (hud == null) return null;
+        Vector3? position = null;
+        foreach (var marker in hud->MapMarkers)
+        {
+            // These markers indicate the current character's own FC estate.
+            if (marker.IconId is < 60761 or > 60766) continue;
+            if (position.HasValue && position.Value != marker.Position) return null;
+            position = marker.Position;
+        }
+        return position;
     }
 
     private void UpdateWorkshop()
@@ -470,14 +513,24 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     private static IGameObject? FindNamedObject(params uint[] ids) =>
         FindNamedObject(Plugin.ObjectTable.LocalPlayer!.Position, float.PositiveInfinity, ids);
 
-    private static IGameObject? FindNamedObject(Vector3 position, float range, params uint[] ids)
+    private static float HorizontalDistanceSquared(Vector3 first, Vector3 second) =>
+        Vector2.DistanceSquared(new Vector2(first.X, first.Z), new Vector2(second.X, second.Z));
+
+    private static IGameObject? FindNamedObject(Vector3 position, float range, params uint[] ids) =>
+        FindNamedObject(position, range, false, ids);
+
+    private static IGameObject? FindNamedObject(Vector3 position, float range, bool horizontal, params uint[] ids)
     {
+        float DistanceSquared(IGameObject obj) => horizontal
+            ? HorizontalDistanceSquared(obj.Position, position)
+            : Vector3.DistanceSquared(obj.Position, position);
         var names = Plugin.DataManager.GetExcelSheet<EObjName>();
         var wanted = ids.Select(id => names.GetRow(id).Singular.ToString()).ToArray();
-        return Plugin.ObjectTable.Where(x => x.IsTargetable && x.ObjectKind == ObjectKind.EventObj &&
-                 Vector3.DistanceSquared(x.Position, position) <= range * range &&
+        return Plugin.ObjectTable.Where(x => x.IsTargetable &&
+                 (x.ObjectKind is ObjectKind.EventObj or ObjectKind.HousingEventObject) &&
+                 DistanceSquared(x) <= range * range &&
                  (ids.Contains(x.BaseId) || wanted.Contains(x.Name.TextValue, StringComparer.OrdinalIgnoreCase)))
-            .OrderBy(x => Vector3.DistanceSquared(x.Position, position)).FirstOrDefault();
+            .OrderBy(DistanceSquared).FirstOrDefault();
     }
 
     private void Approach(Vector3 position)
