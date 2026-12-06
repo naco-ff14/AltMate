@@ -209,6 +209,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     public void EmergencyStop()
     {
+        SuspendFollowInput();
         runtimeStopped = true;
         ResetFollowerBmrStartup();
         ResetDutyExitSync();
@@ -229,8 +230,15 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         BroadcastControl("resume");
     }
 
+    private void SuspendFollowInput()
+    {
+        smoothFollowTestUntilUtc = default;
+        smoothFollow.Suspend();
+    }
+
     public void SettingsChanged()
     {
+        if (!plugin.Configuration.LinkEnabled) SuspendFollowInput();
         ReleaseFollowMovement();
         StopCombatAutomation();
         plugin.SaveSharedSettings();
@@ -267,6 +275,11 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     public void TestFollow()
     {
+        if (!plugin.Configuration.LinkEnabled || runtimeStopped)
+        {
+            LastAction = "追従テストには連携を開始してください。";
+            return;
+        }
         if (!TryGetLeaderObject(out var leader, out var leaderObject))
             return;
         smoothFollow.Follow(leaderObject.Position - Plugin.ObjectTable.LocalPlayer!.Position);
@@ -488,7 +501,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         }
         occultSourceApproachActive = false;
         zoneTransitionApproachActive = false;
-        if (now < smoothFollowTestUntilUtc && TryGetLeaderObject(out _, out var testLeader) &&
+        if (plugin.Configuration.LinkEnabled && !runtimeStopped && now < smoothFollowTestUntilUtc && TryGetLeaderObject(out _, out var testLeader) &&
             Plugin.ObjectTable.LocalPlayer is { } testLocal)
             smoothFollow.Follow(testLeader.Position - testLocal.Position);
         if (localCharacterUnavailable)
@@ -543,7 +556,9 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             ReleaseFollowMovement();
             StopCombatAutomation();
             followState.Enter(FollowState.Idle);
-            if (!runtimeStopped && now < smoothFollowTestUntilUtc &&
+            if (!plugin.Configuration.LinkEnabled || runtimeStopped || now >= smoothFollowTestUntilUtc)
+                SuspendFollowInput();
+            else if (now < smoothFollowTestUntilUtc &&
                 TryGetLeaderObject(out _, out var manualLeader) && Plugin.ObjectTable.LocalPlayer is { } manualLocal)
                 smoothFollow.Follow(manualLeader.Position - manualLocal.Position);
             return;
@@ -3000,6 +3015,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     private void ResetForLogout()
     {
+        SuspendFollowInput();
         dutyFollowTrail.Reset();
         ResetFollowerBmrStartup();
         ResetDutyExitSync();

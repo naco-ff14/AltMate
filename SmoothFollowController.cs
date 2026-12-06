@@ -26,7 +26,7 @@ internal sealed unsafe class SmoothFollowController : IDisposable
         {
             var address = Plugin.SigScanner.ScanText("E8 ?? ?? ?? ?? 80 7B 3E 00 48 8D 3D");
             walkHook = Plugin.InteropProvider.HookFromAddress<ReadWalkInputDelegate>(address, ReadWalkInputDetour);
-            walkHook.Enable();
+
         }
         catch (Exception exception)
         {
@@ -36,6 +36,8 @@ internal sealed unsafe class SmoothFollowController : IDisposable
 
     internal void Follow(Vector3 worldDirection, float strength = 1f, int ttlMilliseconds = 250)
     {
+        if (walkHook == null) return;
+        if (!walkHook.IsEnabled) walkHook.Enable();
         desiredDirection = worldDirection.LengthSquared() > 0.001f ? worldDirection : null;
         desiredStrength = Math.Clamp(strength, 0f, 1f);
         desiredUntilTick = Environment.TickCount64 + Math.Clamp(ttlMilliseconds, 50, 1000);
@@ -45,6 +47,12 @@ internal sealed unsafe class SmoothFollowController : IDisposable
     {
         desiredDirection = null;
         desiredUntilTick = 0;
+    }
+
+    internal void Suspend()
+    {
+        Stop();
+        if (walkHook?.IsEnabled == true) walkHook.Disable();
     }
 
     private void ReadWalkInputDetour(nint self, float* sumLeft, float* sumForward,
@@ -103,8 +111,7 @@ internal sealed unsafe class SmoothFollowController : IDisposable
 
     public void Dispose()
     {
-        desiredDirection = null;
-        walkHook?.Disable();
+        Suspend();
         walkHook?.Dispose();
     }
 }
