@@ -21,6 +21,7 @@ internal sealed unsafe partial class SubmarineCycle
     private bool restoreRetainerAutomation;
     private bool saleFinished;
     private ulong selectedRetainerId;
+    private long nextRetainerDialogueAt;
     private SellItemDelegate? sellItem;
     private (RewardItem Item, int Before, int Quantity, bool Split, long Deadline)? pendingInventoryChange;
     private readonly Dictionary<RewardItem, int> inventoryBeforeVoyages = new();
@@ -166,6 +167,7 @@ internal sealed unsafe partial class SubmarineCycle
         pendingInventoryChange = null;
         saleFinished = false;
         selectedRetainerId = 0;
+        nextRetainerDialogueAt = 0;
     }
 
     private static AtkUnitBase* ReadyAddon(string name)
@@ -203,6 +205,23 @@ internal sealed unsafe partial class SubmarineCycle
     private static bool SelectRetainerOption(uint textId) =>
         SelectMenu(Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Addon>().GetRow(textId).Text.ToString().Trim());
 
+    private void AdvanceRetainerDialogue()
+    {
+        var now = Environment.TickCount64;
+        if (now < nextRetainerDialogueAt) return;
+        var talk = ReadyAddon("Talk");
+        var stage = AtkStage.Instance();
+        if (talk == null || stage == null) return;
+        var click = new AtkEvent
+        {
+            Listener = &talk->AtkEventListener,
+            Target = &stage->AtkEventTarget,
+        };
+        AtkEventData data = default;
+        talk->ReceiveEvent(AtkEventType.MouseClick, 0, &click, &data);
+        nextRetainerDialogueAt = now + 600;
+    }
+
     private void UpdateSale()
     {
         if (saleFinished && !Plugin.Condition[ConditionFlag.OccupiedSummoningBell])
@@ -234,6 +253,13 @@ internal sealed unsafe partial class SubmarineCycle
             pendingInventoryChange = null;
         }
 
+        if (selectedRetainerId != 0 && VisibleAddon("Talk"))
+        {
+            Status = $"{current.Name} — リテイナーの会話を進めています";
+            AdvanceRetainerDialogue();
+            return;
+        }
+
         var retainer = AgentModule.Instance()->GetAgentByInternalId(AgentId.Retainer);
         var inventoryOpen = ReadyAddon("InventoryRetainer") != null || ReadyAddon("InventoryRetainerLarge") != null;
         var list = ReadyAddon("RetainerList");
@@ -256,6 +282,7 @@ internal sealed unsafe partial class SubmarineCycle
         if (selectedRetainerId == 0 || manager == null || manager->LastSelectedRetainerId != selectedRetainerId)
             throw new InvalidOperationException("選択したリテイナーを確認できません。");
 
+        Status = $"{current.Name} — リテイナーで所持品を売却中";
         var goal = saleGoals.FirstOrDefault(x => sold.GetValueOrDefault(x.Key) < x.Value);
         if (goal.Key.Id == 0)
         {
