@@ -253,6 +253,16 @@ internal sealed unsafe partial class SubmarineCycle
             pendingInventoryChange = null;
         }
 
+        // Once the retainer's action menu appears, stop clicking the Talk addon.
+        // Select the inventory transfer option first; the Talk addon can remain visible
+        // behind SelectString after the dialogue has completed.
+        if (selectedRetainerId != 0 && ReadyAddon("SelectString") != null)
+        {
+            Status = $"{current.Name} — リテイナーの所持品を開いています";
+            if (SelectRetainerOption(2378)) return;
+            return;
+        }
+
         if (selectedRetainerId != 0 && VisibleAddon("Talk"))
         {
             Status = $"{current.Name} — リテイナーの会話を進めています";
