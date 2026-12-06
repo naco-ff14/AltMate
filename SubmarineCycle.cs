@@ -82,6 +82,23 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         return new Character(id, $"{name}@{world}", account);
     }
 
+    internal static HashSet<ulong> GetConfirmedCharacterIds(ulong currentId)
+    {
+        if (currentId == 0) return [];
+        try
+        {
+            var account = ReadCharacter(currentId).Account;
+            var registered = Plugin.PluginInterface
+                .GetIpcSubscriber<List<ulong>>("AutoRetainer.GetRegisteredCIDs").InvokeFunc();
+            return registered.Where(id => Field(ReadOffline(id), "ServiceAccount", -1) == account).ToHashSet();
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Verbose(ex, "潜水艦周回のキャラクター一覧を確認できませんでした。");
+            return [];
+        }
+    }
+
     internal void Start(IEnumerable<ulong> selected)
     {
         if (Running) return;

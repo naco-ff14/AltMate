@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Dalamud.Bindings.ImGui;
 
@@ -6,20 +7,52 @@ namespace AltMate;
 
 public sealed partial class MainWindow
 {
-    private int submarineSaleItemId;
+    private string submarineSaleSearch = "";
+    private (uint Id, string Name)[] submarineSaleMatches = [];
+    private HashSet<ulong> submarineConfirmedCharacters = [];
+    private ulong submarineRosterOwner;
+    private long submarineRosterRefreshAt;
 
     private void DrawSubmarineCycle()
     {
         var cycle = plugin.SubmarineCycle;
         var config = plugin.Configuration;
+        var currentId = Plugin.PlayerState.IsLoaded ? Plugin.PlayerState.ContentId : 0;
+        var now = Environment.TickCount64;
+        if (currentId != submarineRosterOwner || now >= submarineRosterRefreshAt)
+        {
+            submarineRosterOwner = currentId;
+            submarineRosterRefreshAt = now + 3000;
+            submarineConfirmedCharacters = SubmarineCycle.GetConfirmedCharacterIds(currentId);
+        }
+        var characters = OrderedCharacters().Where(x => submarineConfirmedCharacters.Contains(x.ContentId)).ToArray();
+        var selection = config.SubmarineCycleCharacters.Where(id => submarineConfirmedCharacters.Contains(id) &&
+            characters.Any(character => character.ContentId == id)).ToArray();
+
+        if (cycle.Running)
+        {
+            if (ImGui.Button(Loc.L("周回停止", "Stop cycle")))
+                Plugin.Framework.RunOnFrameworkThread(() => cycle.Stop());
+        }
+        else
+        {
+            ImGui.BeginDisabled(selection.Length == 0);
+            if (ImGui.Button(Loc.L("選択したキャラで周回開始", "Start cycle for selected characters")))
+                Plugin.Framework.RunOnFrameworkThread(() => cycle.Start(selection));
+            ImGui.EndDisabled();
+        }
+        if (cycle.Status.Length > 0) ImGui.TextWrapped(cycle.Status);
         ImGui.TextWrapped(Loc.L(
             "AutoRetainerで潜水艦の自動再出航をオン、マルチモードと航海後の自動売却・破棄をオフにしてください。FC宅への遠距離移動にはLifestreamのFC宅登録を使用します。",
             "Enable submarine auto-resend in AutoRetainer and turn off Multi Mode and automatic selling/discarding after voyages. Remote FC travel uses the Lifestream estate registration."));
         ImGui.BeginDisabled(cycle.Running);
-        foreach (var character in OrderedCharacters())
+        if (characters.Length == 0)
+            ImGui.TextDisabled(Loc.L("AutoRetainerで確認済みの同一アカウントのキャラがいません。",
+                "No characters on this service account have been confirmed in AutoRetainer."));
+        foreach (var character in characters)
         {
             var id = character.ContentId;
-            var order = config.SubmarineCycleCharacters.IndexOf(id);
+            var order = Array.IndexOf(selection, id);
             var selected = order >= 0;
             var label = selected ? $"{order + 1}. {character.CharacterName}" : character.CharacterName;
             if (ImGui.Checkbox($"{label} @ {character.WorldName}##subcycle-{id}", ref selected))
@@ -31,20 +64,39 @@ public sealed partial class MainWindow
         }
 
         ImGui.Spacing();
-        ImGui.SetNextItemWidth(125);
-        ImGui.InputInt(Loc.L("売却アイテムID", "Sale item ID"), ref submarineSaleItemId, 0);
-        ImGui.SameLine();
-        if (ImGui.Button(Loc.L("追加##subcycle-sale", "Add##subcycle-sale")) && submarineSaleItemId > 0 &&
-            Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>().GetRowOrDefault((uint)submarineSaleItemId)
-                is { PriceLow: > 0 } && config.SubmarineCycleSellItems.Add((uint)submarineSaleItemId))
-        {
-            plugin.SaveSharedSettings();
-            submarineSaleItemId = 0;
-        }
+        ImGui.SetNextItemWidth(280);
         var itemSheet = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>();
+        if (ImGui.InputTextWithHint("##subcycle-sale-name", Loc.L("アイテム名で検索", "Search by item name"),
+            ref submarineSaleSearch, 120))
+        {
+            var query = submarineSaleSearch.Trim();
+            submarineSaleMatches = query.Length == 0 ? [] : itemSheet
+                .Where(item => item.PriceLow > 0)
+                .Select(item => (Id: item.RowId, Name: item.Name.ToString()))
+                .Where(item => item.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(item => item.Name.Equals(query, StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(item => item.Name.StartsWith(query, StringComparison.OrdinalIgnoreCase))
+                .ThenBy(item => item.Name)
+                .Take(21).ToArray();
+        }
+        if (submarineSaleSearch.Trim().Length > 0 && submarineSaleMatches.Length == 0)
+            ImGui.TextDisabled(Loc.L("該当する売却可能アイテムがありません。", "No matching sellable items."));
+        foreach (var (id, name) in submarineSaleMatches.Take(20))
+        {
+            ImGui.PushID($"subcycle-search-{id}");
+            if (config.SubmarineCycleSellItems.Contains(id))
+                ImGui.TextDisabled(Loc.L("追加済み", "Added"));
+            else if (ImGui.SmallButton(Loc.L("追加", "Add")) && config.SubmarineCycleSellItems.Add(id))
+                plugin.SaveSharedSettings();
+            ImGui.SameLine();
+            ImGui.TextUnformatted(name);
+            ImGui.PopID();
+        }
+        if (submarineSaleMatches.Length > 20)
+            ImGui.TextDisabled(Loc.L("検索語を追加して絞り込めます。", "Enter more of the name to narrow the results."));
         foreach (var id in config.SubmarineCycleSellItems.Order().ToArray())
         {
-            ImGui.TextUnformatted($"{itemSheet.GetRowOrDefault(id)?.Name.ToString() ?? id.ToString()} ({id})");
+            ImGui.TextUnformatted(itemSheet.GetRowOrDefault(id)?.Name.ToString() ?? id.ToString());
             ImGui.SameLine();
             if (ImGui.SmallButton(Loc.L($"削除##subcycle-{id}", $"Remove##subcycle-{id}")))
             {
@@ -54,15 +106,7 @@ public sealed partial class MainWindow
         }
         ImGui.TextWrapped(Loc.L("売却リストを指定した場合、地下工房のリテイナーベルで、今回の帰還で回収した数量だけ売却します。",
             "If a sale list is configured, only quantities recovered during this run are sold through the workshop summoning bell."));
-        if (ImGui.Button(Loc.L("選択したキャラで周回開始", "Start cycle for selected characters")))
-        {
-            var selection = config.SubmarineCycleCharacters.ToArray();
-            Plugin.Framework.RunOnFrameworkThread(() => cycle.Start(selection));
-        }
         ImGui.EndDisabled();
-        if (cycle.Running && ImGui.Button(Loc.L("周回停止", "Stop cycle")))
-            Plugin.Framework.RunOnFrameworkThread(() => cycle.Stop());
-        if (cycle.Status.Length > 0) ImGui.TextWrapped(cycle.Status);
         foreach (var entry in cycle.Running ? cycle.History : config.SubmarineCycleLastReport)
             ImGui.TextWrapped(entry);
     }
