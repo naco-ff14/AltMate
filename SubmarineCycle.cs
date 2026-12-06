@@ -35,6 +35,8 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     private bool panelSeen;
     private bool voyageWorkSeen;
     private long panelOpenedAt;
+    private long panelExitStartedAt;
+    private long panelIdleSince;
     private readonly HashSet<string> enabledSubmarines = new(StringComparer.Ordinal);
     private readonly HashSet<string> expectedReturns = new(StringComparer.Ordinal);
     private bool sawResult;
@@ -76,6 +78,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         public int ServiceAccount { get; set; } = -1;
         public HashSet<string> EnabledSubs { get; set; } = [];
         public HashSet<string> EnabledAirships { get; set; } = [];
+        public int NumSubSlots { get; set; }
         public List<OfflineVessel> OfflineSubmarineData { get; set; } = [];
     }
 
@@ -453,6 +456,8 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         Enter(Stage.Voyages, 420);
         interactionTarget = panel.EntityId;
         panelOpenedAt = Environment.TickCount64;
+        panelExitStartedAt = 0;
+        panelIdleSince = 0;
     }
 
     private void UpdateVoyages()
@@ -461,6 +466,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         if (Call(Ar + "IsBusy"))
         {
             voyageWorkSeen = true;
+            panelIdleSince = 0;
             return;
         }
         var elapsed = Environment.TickCount64 - panelOpenedAt;
@@ -475,15 +481,28 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
             if (Occupied && (voyageWorkSeen || elapsed < 30000)) return;
             throw new InvalidOperationException("出航完了を確認できません。AutoRetainerの自動再出航、燃料、修理材、権限を確認してください。");
         }
-        if (Occupied)
+        var tick = Environment.TickCount64;
+        if (panelExitStartedAt == 0) panelExitStartedAt = tick;
+        // AutoRetainer owns the panel until its work and the game's event have both ended.
+        // IsBusy alone does not cover the gaps between its panel tasks.
+        if (Occupied || VisibleAddon("Talk") || VisibleAddon("SelectString") ||
+            VisibleAddon("SelectYesno") || VisibleAddon("AirShipExplorationResult") ||
+            VisibleAddon("AirShipExplorationDetail"))
         {
-            // AutoRetainer may leave the panel open when nothing was due.
-            var panel = (AddonSelectString*)Plugin.GameGui.GetAddonByName("SelectString").Address;
-            if (Plugin.TargetManager.Target?.EntityId == interactionTarget && panel != null &&
-                panel->AtkUnitBase.IsVisible && panel->AtkUnitBase.IsReady)
-                panel->AtkUnitBase.Close(true);
+            panelIdleSince = 0;
+            Status = $"{current.Name} — 出航確認済み・AutoRetainerの管制卓終了待ち";
+            if (tick - panelExitStartedAt >= 15000)
+            {
+                var vessels = data?.OfflineSubmarineData.Count ?? 0;
+                var slots = data?.NumSubSlots ?? 0;
+                throw new InvalidOperationException(
+                    $"出航後も管制卓の画面が残っています（AutoRetainerの記録：登録{vessels}隻 / 解放{slots}枠）。");
+            }
             return;
         }
+
+        if (panelIdleSince == 0) panelIdleSince = tick;
+        if (tick - panelIdleSince < 900) return;
 
         if (rewards.Keys.Any(sellItems.Contains))
             PrepareSale();
@@ -491,6 +510,12 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
             throw new InvalidOperationException("帰還結果をすべて記録できませんでした。");
         else
             CompleteCharacter(sawResult ? "帰還・出航完了" : "出航済み");
+    }
+
+    private static bool VisibleAddon(string name)
+    {
+        var addon = (AtkUnitBase*)Plugin.GameGui.GetAddonByName(name).Address;
+        return addon != null && addon->IsVisible;
     }
 
     private void CompleteCharacter(string outcome)
