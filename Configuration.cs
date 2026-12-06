@@ -7,6 +7,10 @@ namespace AltMate;
 [Serializable]
 public sealed class Configuration : IPluginConfiguration
 {
+    public List<ulong> SubmarineCycleCharacters { get; set; } = new();
+    public HashSet<uint> SubmarineCycleSellItems { get; set; } = new();
+    public List<string> SubmarineCycleLastReport { get; set; } = new();
+
     public int Version { get; set; } = 7;
     public Dictionary<ulong, CharacterLotteryRecord> Characters { get; set; } = new();
     public List<OpenPlotRecord> OpenPlots { get; set; } = new();

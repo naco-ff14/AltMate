@@ -1,0 +1,472 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.IO;
+using System.Numerics;
+using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Game.ClientState.Objects.Enums;
+using Dalamud.Game.ClientState.Objects.Types;
+using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.Game.Control;
+using FFXIVClientStructs.FFXIV.Client.UI;
+using FFXIVClientStructs.FFXIV.Component.GUI;
+using Lumina.Excel.Sheets;
+using NativeObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
+
+namespace AltMate;
+
+internal sealed unsafe partial class SubmarineCycle : IDisposable
+{
+    private const string Ar = "AutoRetainer.PluginState.";
+    private enum Stage { Login, Housing, Workshop, Panel, Voyages, Bell, Sell }
+    private readonly Plugin plugin;
+    private readonly Queue<Character> queue = new();
+    private Character current;
+    private Stage stage;
+    private long deadline;
+    private long nextTick;
+    private bool requested;
+    private bool moving;
+    private bool panelSeen;
+    private bool voyageWorkSeen;
+    private long panelOpenedAt;
+    private readonly HashSet<string> enabledSubmarines = new(StringComparer.Ordinal);
+    private readonly HashSet<string> expectedReturns = new(StringComparer.Ordinal);
+    private bool sawResult;
+    private bool workshopMovementRequested;
+    private bool housingTeleportRequested;
+    private uint interactionTarget;
+    private readonly HashSet<string> voyages = new();
+    private readonly Dictionary<uint, int> rewards = new();
+    private readonly Dictionary<uint, int> sold = new();
+    private HashSet<uint> sellItems = new();
+    private FileStream? accountLease;
+
+    private readonly record struct Character(ulong Id, string Name, int Account);
+    internal bool Running { get; private set; }
+    internal string Status { get; private set; } = "";
+    internal List<string> History { get; } = new();
+
+    internal SubmarineCycle(Plugin plugin)
+    {
+        this.plugin = plugin;
+        Plugin.Framework.Update += Update;
+    }
+
+    private static bool IsReady => Plugin.ClientState.IsLoggedIn && Plugin.PlayerState.IsLoaded &&
+        Plugin.ObjectTable.LocalPlayer is not null &&
+        !Plugin.Condition.Any(ConditionFlag.BetweenAreas, ConditionFlag.BetweenAreas51,
+            ConditionFlag.InCombat, ConditionFlag.Unconscious);
+
+    private static bool Call(string name) => Plugin.PluginInterface.GetIpcSubscriber<bool>(name).InvokeFunc();
+    private static bool Occupied => Plugin.Condition.Any(ConditionFlag.Occupied,
+        ConditionFlag.OccupiedInEvent, ConditionFlag.OccupiedInQuestEvent,
+        ConditionFlag.OccupiedInCutSceneEvent, ConditionFlag.WatchingCutscene, ConditionFlag.WatchingCutscene78,
+        ConditionFlag.Casting, ConditionFlag.Crafting, ConditionFlag.Gathering, ConditionFlag.TradeOpen);
+
+    private static object? ReadOffline(ulong id) => Plugin.PluginInterface
+        .GetIpcSubscriber<ulong, object?>("AutoRetainer.GetOfflineCharacterData").InvokeFunc(id);
+
+    private static T Field<T>(object? data, string name, T fallback) =>
+        data?.GetType().GetField(name)?.GetValue(data) is T value ? value : fallback;
+
+    private static Character ReadCharacter(ulong id)
+    {
+        var data = ReadOffline(id);
+        var name = Field(data, "Name", "");
+        var world = Field(data, "World", "");
+        var account = Field(data, "ServiceAccount", -1);
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(world) || account < 0)
+            throw new InvalidOperationException($"AutoRetainerのキャラ・サービスアカウントを確認できません（{id}）。");
+        return new Character(id, $"{name}@{world}", account);
+    }
+
+    internal void Start(IEnumerable<ulong> selected)
+    {
+        if (Running) return;
+        try
+        {
+            if (!IsReady || Occupied)
+                throw new InvalidOperationException("ログインし、操作可能な状態で開始してください。");
+            if (plugin.Configuration.LinkEnabled)
+                throw new InvalidOperationException("連携操作を停止してから開始してください。");
+            if (Call(Ar + "GetMultiModeStatus") || Call(Ar + "IsBusy") || Call("Lifestream.IsBusy"))
+                throw new InvalidOperationException("AutoRetainerのマルチモードや既存の移動・作業を停止してください。");
+            var characters = selected.Distinct().Select(ReadCharacter).ToArray();
+            var active = ReadCharacter(Plugin.PlayerState.ContentId);
+            if (characters.Length == 0 || characters.Any(x => x.Account != active.Account))
+                throw new InvalidOperationException("現在と同じサービスアカウントのキャラを選択してください。");
+            if (characters.Any(x => x.Id != active.Id) && !Call(Ar + "CanAutoLogin"))
+                throw new InvalidOperationException("AutoRetainerの自動ログインを利用できません。");
+            foreach (var character in characters)
+            {
+                var data = ReadOffline(character.Id);
+                if (Field(data, "EnabledSubs", new HashSet<string>()).Count == 0)
+                    throw new InvalidOperationException($"{character.Name}の潜水艦をAutoRetainerで有効にしてください。");
+                if (Field(data, "EnabledAirships", new HashSet<string>()).Count > 0)
+                    throw new InvalidOperationException($"{character.Name}の飛空艇自動処理をAutoRetainerで無効にしてください。");
+            }
+            sellItems = plugin.Configuration.SubmarineCycleSellItems.ToHashSet();
+            if (sellItems.Count > 0)
+                InitializeSell();
+
+            var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AltMate");
+            Directory.CreateDirectory(directory);
+            accountLease = new FileStream(Path.Combine(directory, $"submarine-cycle-{active.Account}.lock"),
+                FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            queue.Clear();
+            foreach (var character in characters) queue.Enqueue(character);
+            History.Clear();
+            Running = true;
+            Advance();
+        }
+        catch (Exception ex) { Stop(ex.Message); }
+    }
+
+    internal void Stop(string reason = "周回を停止しました。")
+    {
+        if (Running && rewards.Count > 0)
+            SaveReport("途中停止");
+        Running = false;
+        queue.Clear();
+        StopMovement();
+        RestoreRetainerAutomation();
+        accountLease?.Dispose();
+        accountLease = null;
+        Status = reason;
+    }
+
+    private void Advance()
+    {
+        if (!queue.TryDequeue(out current))
+        {
+            Stop("選択したキャラクターの周回が完了しました。");
+            return;
+        }
+        rewards.Clear();
+        sold.Clear();
+        voyages.Clear();
+        sawResult = false;
+        enabledSubmarines.Clear();
+        expectedReturns.Clear();
+        inventoryBeforeVoyages.Clear();
+        panelSeen = false;
+        voyageWorkSeen = false;
+        workshopMovementRequested = false;
+        housingTeleportRequested = false;
+        Enter(Stage.Login, 180);
+    }
+
+    private void Enter(Stage value, int timeoutSeconds = 90)
+    {
+        StopMovement();
+        stage = value;
+        deadline = Environment.TickCount64 + timeoutSeconds * 1000L;
+        requested = false;
+        interactionTarget = 0;
+        Status = $"{current.Name} — {value switch
+        {
+            Stage.Login => "ログイン待ち",
+            Stage.Housing => "FCハウスへ移動",
+            Stage.Workshop => "地下工房へ移動",
+            Stage.Panel => "管制卓へ移動",
+            Stage.Voyages => "AutoRetainerで帰還・出航",
+            Stage.Bell => "地下工房のリテイナーベルへ移動",
+            _ => "回収品を売却",
+        }}";
+    }
+
+    private void Update(IFramework _)
+    {
+        var now = Environment.TickCount64;
+        if (!Running) return;
+        if (stage == Stage.Voyages && IsReady && Plugin.PlayerState.ContentId == current.Id)
+        {
+            try { CaptureResult(); }
+            catch (Exception ex) { Stop($"航海結果を読み取れません：{ex.Message}"); }
+        }
+        if (!Running || now < nextTick) return;
+        nextTick = now + 300;
+        try
+        {
+            if (now >= deadline)
+            {
+                Stop($"{Status}：時間切れ。以降のキャラは処理していません。");
+                return;
+            }
+            if (!IsReady) return;
+            if (stage == Stage.Login)
+            {
+                if (Plugin.PlayerState.ContentId == current.Id && !Call(Ar + "IsBusy"))
+                    Enter(Stage.Housing, 180);
+                else if (!requested && !Occupied && !Call(Ar + "IsBusy"))
+                {
+                    if (!Plugin.PluginInterface.GetIpcSubscriber<string, bool>(Ar + "Relog").InvokeFunc(current.Name))
+                        throw new InvalidOperationException($"{current.Name}へのログイン切り替えを開始できません。");
+                    requested = true;
+                }
+                return;
+            }
+            if (Plugin.PlayerState.ContentId != current.Id)
+                throw new InvalidOperationException("処理中にキャラクターが切り替わりました。");
+            if (plugin.Configuration.LinkEnabled || Call(Ar + "GetMultiModeStatus"))
+                throw new InvalidOperationException("連携操作またはAutoRetainerのマルチモードが開始されました。");
+
+            switch (stage)
+            {
+                case Stage.Housing: UpdateHousing(); break;
+                case Stage.Workshop: UpdateWorkshop(); break;
+                case Stage.Panel: UpdatePanel(); break;
+                case Stage.Voyages: UpdateVoyages(); break;
+                case Stage.Bell: UpdateBell(); break;
+                case Stage.Sell: UpdateSale(); break;
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Warning(ex, "潜水艦自動周回を停止しました。");
+            Stop($"{Status}：{ex.Message}");
+        }
+    }
+
+    private static bool SameEstate(HouseId owned, HouseId currentHouse) =>
+        owned.WorldId != 0 && owned.WorldId == currentHouse.WorldId &&
+        owned.TerritoryTypeId == currentHouse.TerritoryTypeId &&
+        owned.WardIndex == currentHouse.WardIndex && owned.PlotIndex == currentHouse.PlotIndex;
+
+    private void UpdateHousing()
+    {
+        var housing = HousingManager.Instance();
+        var owned = HousingManager.GetOwnedHouseId(EstateType.FreeCompanyEstate);
+        if (housing == null || owned.WorldId == 0) return;
+        if (Call("Lifestream.IsBusy")) return;
+        if (housing->IsInside() && SameEstate(owned, housing->GetCurrentIndoorHouseId()))
+        {
+            Enter(housing->IsInWorkshop() ? Stage.Panel : Stage.Workshop);
+            return;
+        }
+        if (housing->IsInWorkshop() && SameEstate(owned, housing->GetCurrentHouseId()))
+        {
+            Enter(Stage.Panel);
+            return;
+        }
+
+        if (requested && interactionTarget != 0 && ConfirmHouseEntry()) return;
+        if (Occupied || requested) return;
+        if (housing->IsOutside() && SameEstate(owned, housing->GetCurrentHouseId()))
+        {
+            var entrance = FindNamedObject(2002737, 2002739);
+            if (entrance is not null)
+            {
+                requested = ApproachAndInteract(entrance);
+                if (requested) interactionTarget = entrance.EntityId;
+                return;
+            }
+        }
+        if (housingTeleportRequested) return;
+        if (!Plugin.CommandManager.ProcessCommand("/li ws"))
+            throw new InvalidOperationException("LifestreamでFC地下工房への移動を開始できません。");
+        housingTeleportRequested = true;
+    }
+
+    private void UpdateWorkshop()
+    {
+        var housing = HousingManager.Instance();
+        if (housing == null) return;
+        if (housing->IsInWorkshop())
+        {
+            Enter(Stage.Panel);
+            return;
+        }
+        if (requested && Plugin.TargetManager.Target?.EntityId == interactionTarget &&
+            SelectMenu("地下工房に移動する", "Move to the company workshop",
+                "Aller dans l'atelier de compagnie", "Die Gesellschaftswerkstätte betreten"))
+            return;
+        if (Occupied || Call("Lifestream.IsBusy") || requested) return;
+        if (!workshopMovementRequested && Call("Lifestream.CanMoveToWorkshop"))
+        {
+            Plugin.PluginInterface.GetIpcSubscriber<object>("Lifestream.MoveToWorkshop").InvokeAction();
+            workshopMovementRequested = true;
+            return;
+        }
+        var entrance = FindNamedObject(2004353);
+        if (entrance is not null && ApproachAndInteract(entrance))
+        {
+            requested = true;
+            interactionTarget = entrance.EntityId;
+        }
+    }
+
+    private void UpdatePanel()
+    {
+        var housing = HousingManager.Instance();
+        if (housing == null || !housing->IsInWorkshop()) return;
+        var owned = HousingManager.GetOwnedHouseId(EstateType.FreeCompanyEstate);
+        if (!SameEstate(owned, housing->GetCurrentHouseId()) &&
+            !SameEstate(owned, housing->GetCurrentIndoorHouseId()))
+            throw new InvalidOperationException("現在の地下工房が所属FCのハウスと一致しません。");
+        if (Call(Ar + "IsBusy") || Occupied) return;
+        var panel = FindNamedObject(2005274);
+        if (panel is null) return;
+        var data = ReadOffline(current.Id);
+        var enabled = Field(data, "EnabledSubs", new HashSet<string>());
+        if (enabled.Count == 0)
+            throw new InvalidOperationException("AutoRetainerで有効な潜水艦がありません。");
+        if (Vector3.DistanceSquared(Plugin.ObjectTable.LocalPlayer!.Position, panel.Position) <= 9f)
+        {
+            enabledSubmarines.UnionWith(enabled);
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var vessels = Field<System.Collections.IEnumerable?>(data, "OfflineSubmarineData", null);
+            if (vessels is not null)
+                foreach (var vessel in vessels)
+                {
+                    var name = Field(vessel, "Name", "");
+                    var returnTime = Field(vessel, "ReturnTime", 0u);
+                    if (returnTime != 0 && returnTime <= now && enabled.Contains(name))
+                        expectedReturns.Add(name);
+                }
+            foreach (var id in sellItems) inventoryBeforeVoyages[id] = BagSlots(id).Sum(x => x.Quantity);
+        }
+        if (!ApproachAndInteract(panel)) return;
+        Enter(Stage.Voyages, 420);
+        interactionTarget = panel.EntityId;
+        panelOpenedAt = Environment.TickCount64;
+    }
+
+    private void UpdateVoyages()
+    {
+        if (Occupied) panelSeen = true;
+        if (Call(Ar + "IsBusy"))
+        {
+            voyageWorkSeen = true;
+            return;
+        }
+        var elapsed = Environment.TickCount64 - panelOpenedAt;
+        if (!panelSeen || elapsed < 3000) return;
+
+        var data = ReadOffline(current.Id);
+        var vessels = Field<System.Collections.IEnumerable?>(data, "OfflineSubmarineData", null);
+        var underway = new HashSet<string>(StringComparer.Ordinal);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (vessels is not null)
+            foreach (var vessel in vessels)
+                if (Field(vessel, "ReturnTime", 0u) > now)
+                    underway.Add(Field(vessel, "Name", ""));
+        if (!enabledSubmarines.IsSubsetOf(underway))
+        {
+            if (Occupied && (voyageWorkSeen || elapsed < 30000)) return;
+            throw new InvalidOperationException("出航完了を確認できません。AutoRetainerの自動再出航、燃料、修理材、権限を確認してください。");
+        }
+        if (Occupied)
+        {
+            // AutoRetainer may leave the panel open when nothing was due.
+            var panel = (AddonSelectString*)Plugin.GameGui.GetAddonByName("SelectString").Address;
+            if (Plugin.TargetManager.Target?.EntityId == interactionTarget && panel != null &&
+                panel->AtkUnitBase.IsVisible && panel->AtkUnitBase.IsReady)
+                panel->AtkUnitBase.Close(true);
+            return;
+        }
+
+        if (rewards.Keys.Any(sellItems.Contains))
+            PrepareSale();
+        else if (!expectedReturns.IsSubsetOf(voyages))
+            throw new InvalidOperationException("帰還結果をすべて記録できませんでした。");
+        else
+            CompleteCharacter(sawResult ? "帰還・出航完了" : "出航済み");
+    }
+
+    private void CompleteCharacter(string outcome)
+    {
+        SaveReport(outcome);
+        rewards.Clear();
+        Advance();
+    }
+
+    private void SaveReport(string outcome)
+    {
+        var itemSheet = Plugin.DataManager.GetExcelSheet<Item>();
+        var items = rewards.Select(x => $"{itemSheet.GetRowOrDefault(x.Key)?.Name.ToString() ?? x.Key.ToString()}×{x.Value}");
+        var saleSummary = sold.Count == 0 ? "" : $" / 売却 {sold.Values.Sum()}個";
+        History.Add($"{current.Name}：{outcome}{saleSummary} / {(rewards.Count == 0 ? "回収品なし" : string.Join("、", items))}");
+        plugin.Configuration.SubmarineCycleLastReport = History.ToList();
+        plugin.SaveSharedSettings();
+    }
+
+    private static IGameObject? FindNamedObject(params uint[] ids)
+    {
+        var names = Plugin.DataManager.GetExcelSheet<EObjName>();
+        var wanted = ids.Select(id => names.GetRow(id).Singular.ToString()).ToArray();
+        var position = Plugin.ObjectTable.LocalPlayer!.Position;
+        return Plugin.ObjectTable.Where(x => x.IsTargetable && x.ObjectKind == ObjectKind.EventObj &&
+                 (ids.Contains(x.BaseId) || wanted.Contains(x.Name.TextValue, StringComparer.OrdinalIgnoreCase)))
+            .OrderBy(x => Vector3.DistanceSquared(x.Position, position)).FirstOrDefault();
+    }
+
+    private void Approach(Vector3 position)
+    {
+        if (Call("vnavmesh.Path.IsRunning") || Call("vnavmesh.SimpleMove.PathfindInProgress") ||
+            !Call("vnavmesh.Nav.IsReady")) return;
+        moving = Plugin.PluginInterface.GetIpcSubscriber<Vector3, bool, float, bool>(
+            "vnavmesh.SimpleMove.PathfindAndMoveCloseTo").InvokeFunc(position, false, 2f);
+    }
+
+    private bool ApproachAndInteract(IGameObject target)
+    {
+        if (Vector3.DistanceSquared(Plugin.ObjectTable.LocalPlayer!.Position, target.Position) > 9f)
+        {
+            Approach(target.Position);
+            return false;
+        }
+        StopMovement();
+        var system = TargetSystem.Instance();
+        if (system == null || target.Address == nint.Zero) return false;
+        Plugin.TargetManager.Target = target;
+        system->InteractWithObject((NativeObject*)target.Address, true);
+        return true;
+    }
+
+    private void StopMovement()
+    {
+        if (!moving) return;
+        moving = false;
+        try { Plugin.PluginInterface.GetIpcSubscriber<object>("vnavmesh.Path.Stop").InvokeAction(); }
+        catch (Exception ex) { Plugin.Log.Verbose(ex, "潜水艦の移動を停止できませんでした。"); }
+    }
+
+    private bool ConfirmHouseEntry()
+    {
+        if (Plugin.TargetManager.Target?.EntityId != interactionTarget) return false;
+        var addon = (AddonSelectYesno*)Plugin.GameGui.GetAddonByName("SelectYesno").Address;
+        if (addon == null || !addon->AtkUnitBase.IsVisible || addon->PromptText == null ||
+            addon->YesButton == null || !addon->YesButton->IsEnabled) return false;
+        var expected = Plugin.DataManager.GetExcelSheet<Warp>().GetRow(131148).Question.ToString().Trim();
+        if (expected.Length == 0 || !addon->PromptText->NodeText.ToString().Trim().Equals(expected, StringComparison.Ordinal))
+            return false;
+        addon->AtkUnitBase.FireCallbackInt(0);
+        interactionTarget = 0;
+        return true;
+    }
+
+    private static bool SelectMenu(params string[] entries)
+    {
+        var addon = (AddonSelectString*)Plugin.GameGui.GetAddonByName("SelectString").Address;
+        if (addon == null || !addon->AtkUnitBase.IsVisible || !addon->AtkUnitBase.IsReady) return false;
+        var menu = &addon->PopupMenu.PopupMenu;
+        if (menu->EntryNames == null) return false;
+        for (var i = 0; i < menu->EntryCount; i++)
+        {
+            var text = menu->EntryNames[i].ToString().Trim();
+            if (!entries.Contains(text, StringComparer.OrdinalIgnoreCase)) continue;
+            addon->AtkUnitBase.FireCallbackInt(i);
+            return true;
+        }
+        return false;
+    }
+
+    public void Dispose()
+    {
+        Stop();
+        Plugin.Framework.Update -= Update;
+    }
+}

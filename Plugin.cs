@@ -107,6 +107,7 @@ public sealed class Plugin : IDalamudPlugin
     }
     private readonly HousingWardObserver? wardObserver;
     private readonly GilTracker gilTracker;
+    internal SubmarineCycle SubmarineCycle { get; }
     internal string? FreeCompanyChestStatus => gilTracker.FreeCompanyChestStatus;
     internal HousingDemolitionTracker HousingDemolition { get; }
     internal CharacterLinkCoordinator CharacterLink { get; }
@@ -226,6 +227,7 @@ public sealed class Plugin : IDalamudPlugin
         ItemInventoryScanner = new ItemInventoryScanner(this);
         wardObserver = HousingWardObserver.TryCreate(this);
         gilTracker = new GilTracker(this);
+        SubmarineCycle = new SubmarineCycle(this);
         HousingDemolition = new HousingDemolitionTracker(this);
         WebSync = new WebSyncController(Configuration.WebSyncEnabled);
         mainWindow = new MainWindow(this);
@@ -1077,6 +1079,7 @@ public sealed class Plugin : IDalamudPlugin
         CustomDeliveries.Dispose();
         RoleBasedFps.Dispose();
         CharacterLink.Dispose();
+        SubmarineCycle.Dispose();
         gilTracker.Dispose();
         HousingDemolition.Dispose();
         wardObserver?.Dispose();

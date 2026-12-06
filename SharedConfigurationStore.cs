@@ -302,6 +302,9 @@ internal sealed class SharedConfigurationStore : IDisposable
             target.CycleAnchorUtc = incoming.CycleAnchorUtc;
         }
         if (!preferIncomingSettings) return;
+        target.SubmarineCycleCharacters = incoming.SubmarineCycleCharacters;
+        target.SubmarineCycleSellItems = incoming.SubmarineCycleSellItems;
+        target.SubmarineCycleLastReport = incoming.SubmarineCycleLastReport;
         target.CharacterFollowOverrides = incoming.CharacterFollowOverrides;
         target.PairFollowOverrides = incoming.PairFollowOverrides;
         target.LinkEnabled = incoming.LinkEnabled;
@@ -361,6 +364,12 @@ internal sealed class SharedConfigurationStore : IDisposable
 
     private static void ApplyChangedSettings(Configuration target, Configuration current, Configuration baseline)
     {
+        if (!current.SubmarineCycleCharacters.SequenceEqual(baseline.SubmarineCycleCharacters))
+            target.SubmarineCycleCharacters = current.SubmarineCycleCharacters;
+        if (!current.SubmarineCycleSellItems.SetEquals(baseline.SubmarineCycleSellItems))
+            target.SubmarineCycleSellItems = current.SubmarineCycleSellItems;
+        if (!current.SubmarineCycleLastReport.SequenceEqual(baseline.SubmarineCycleLastReport))
+            target.SubmarineCycleLastReport = current.SubmarineCycleLastReport;
         if (current.LinkEnabled != baseline.LinkEnabled) target.LinkEnabled = current.LinkEnabled;
         if (current.LinkLeaderContentId != baseline.LinkLeaderContentId) target.LinkLeaderContentId = current.LinkLeaderContentId;
         if (current.AutoFollowEnabled != baseline.AutoFollowEnabled) target.AutoFollowEnabled = current.AutoFollowEnabled;

@@ -1134,6 +1134,11 @@ public sealed partial class MainWindow : Window
                 DrawSubmarineTreasureRevenue();
                 ImGui.EndTabItem();
             }
+            if (ImGui.BeginTabItem(Loc.L("自動周回", "Voyage Cycle")))
+            {
+                DrawSubmarineCycle();
+                ImGui.EndTabItem();
+            }
             ImGui.EndTabBar();
         }
     }
