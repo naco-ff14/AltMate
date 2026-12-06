@@ -209,20 +209,19 @@ internal sealed unsafe partial class SubmarineCycle
         if (addon == null) return false;
         var menu = &addon->PopupMenu.PopupMenu;
         if (menu->EntryNames == null) return false;
-        var label = dismiss ? "リテイナーを帰す" : "アイテムの受け渡し";
+        // The game appends the current deposit count to the localized action label.
+        var row = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Addon>().GetRow(dismiss ? 2383u : 2378u);
+        var label = row.Text.ExtractText().Trim();
+        var japanese = dismiss ? "リテイナーを帰す" : "アイテムの受け渡し";
         for (var i = 0; i < menu->EntryCount; i++)
         {
             var text = menu->EntryNames[i].ToString().Trim();
-            if (!text.StartsWith(label, StringComparison.Ordinal)) continue;
-            var suffix = text[label.Length..].TrimStart();
-            if (suffix.Length != 0 && (dismiss || !suffix.StartsWith("[預託中") && !suffix.StartsWith("［預託中"))) continue;
+            if (!text.StartsWith(japanese, StringComparison.Ordinal) &&
+                (label.Length == 0 || !text.StartsWith(label, StringComparison.OrdinalIgnoreCase))) continue;
             addon->AtkUnitBase.FireCallbackInt(i);
             return true;
         }
-        // Keep localized matching for other clients.
-        var row = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Addon>().GetRow(dismiss ? 2383u : 2378u);
-        var localized = row.Text.ToString().Trim();
-        return localized.Length > 0 && SelectMenu(localized);
+        return false;
     }
 
     private void AdvanceRetainerDialogue()
@@ -341,6 +340,12 @@ internal sealed unsafe partial class SubmarineCycle
         var slot = slots.FirstOrDefault(x => x.Quantity <= remaining);
         if (slot.Quantity != 0)
         {
+            var inventory = InventoryManager.Instance();
+            var bag = inventory == null ? null : inventory->GetInventoryContainer(slot.Container);
+            var live = bag == null || !bag->IsLoaded || slot.Index >= bag->Size ? null : bag->GetInventorySlot(slot.Index);
+            if (live == null || live->ItemId != id || live->Quantity != slot.Quantity ||
+                live->Flags != (item.HighQuality ? InventoryItem.ItemFlags.HighQuality : InventoryItem.ItemFlags.None))
+                throw new InvalidOperationException("売却直前に所持品が変わったため停止しました。");
             var commandModule = &((AgentRetainer*)retainer)->InventoryContextEvent;
             sellItem!((nint)commandModule, slot.Index, slot.Container, 0, HaveRetainerSellItem);
             pendingInventoryChange = (item, before, slot.Quantity, false, Environment.TickCount64 + 5000);
