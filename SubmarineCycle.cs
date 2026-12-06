@@ -136,8 +136,6 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
             var active = RequireCharacter(Plugin.PlayerState.ContentId);
             if (characters.Length == 0 || characters.Any(x => x.Account != active.Account))
                 throw new InvalidOperationException("現在と同じサービスアカウントのキャラを選択してください。");
-            if (characters.Any(x => x.Id != active.Id) && !Call(Ar + "CanAutoLogin"))
-                throw new InvalidOperationException("AutoRetainerの自動ログインを利用できません。");
             foreach (var character in characters)
             {
                 var data = ReadOffline(character.Id);
@@ -241,7 +239,9 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
                     Enter(Stage.Housing, 180);
                 else if (!requested && !Occupied && !Call(Ar + "IsBusy"))
                 {
-                    if (!Plugin.PluginInterface.GetIpcSubscriber<string, bool>(Ar + "Relog").InvokeFunc(current.Name))
+                    // The IPC Relog entry point only accepts calls from the title screen.
+                    // The relog command also queues a switch from a logged-in character.
+                    if (!Plugin.CommandManager.ProcessCommand($"/autoretainer relog {current.Name}"))
                         throw new InvalidOperationException($"{current.Name}へのログイン切り替えを開始できません。");
                     requested = true;
                 }
