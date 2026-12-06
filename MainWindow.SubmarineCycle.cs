@@ -30,8 +30,8 @@ public sealed partial class MainWindow
 
         if (cycle.Running)
         {
-            if (ImGui.Button(Loc.L("周回停止", "Stop cycle")))
-                Plugin.Framework.RunOnFrameworkThread(() => cycle.Stop());
+            if (ImGui.Button(cycle.SaleOnly ? Loc.L("売却停止", "Stop sale") : Loc.L("周回停止", "Stop cycle")))
+                Plugin.Framework.RunOnFrameworkThread(() => cycle.Stop(cycle.SaleOnly ? "売却を停止しました。" : "周回を停止しました。"));
         }
         else
         {
@@ -39,6 +39,26 @@ public sealed partial class MainWindow
             if (ImGui.Button(Loc.L("選択したキャラで周回開始", "Start cycle for selected characters")))
                 Plugin.Framework.RunOnFrameworkThread(() => cycle.Start(selection));
             ImGui.EndDisabled();
+            ImGui.SameLine();
+            ImGui.BeginDisabled(currentId == 0 || config.SubmarineCycleSellItems.Count == 0);
+            if (ImGui.Button(Loc.L("売却だけ実行", "Sell only")))
+                ImGui.OpenPopup("##subcycle-sell-only-confirm");
+            ImGui.EndDisabled();
+            if (ImGui.BeginPopup("##subcycle-sell-only-confirm"))
+            {
+                ImGui.TextWrapped(Loc.L(
+                    "地下工房のリテイナーベルで、現在のキャラの所持品にあるリスト登録品をHQ・NQともに売却します。周回前から持っていた分も対象です。",
+                    "Sell listed items from the current character’s bags through the workshop summoning bell. This includes both HQ and NQ and items already in your bags before the cycle."));
+                if (ImGui.Button(Loc.L("売却する", "Sell items")))
+                {
+                    ImGui.CloseCurrentPopup();
+                    Plugin.Framework.RunOnFrameworkThread(() => cycle.StartSaleOnly(currentId));
+                }
+                ImGui.SameLine();
+                if (ImGui.Button(Loc.L("キャンセル", "Cancel")))
+                    ImGui.CloseCurrentPopup();
+                ImGui.EndPopup();
+            }
         }
         if (cycle.Status.Length > 0) ImGui.TextWrapped(cycle.Status);
         ImGui.TextWrapped(Loc.L("帰還済みの潜水艦がいるキャラだけ処理します。未帰還や時刻未記録のキャラはスキップします。",
@@ -107,8 +127,8 @@ public sealed partial class MainWindow
                 plugin.SaveSharedSettings();
             }
         }
-        ImGui.TextWrapped(Loc.L("売却リストを指定した場合、地下工房のリテイナーベルで、今回の帰還で回収した数量だけ売却します。",
-            "If a sale list is configured, only quantities recovered during this run are sold through the workshop summoning bell."));
+        ImGui.TextWrapped(Loc.L("自動周回では、地下工房のリテイナーベルで今回の帰還で回収した数量だけ売却します。",
+            "The automatic cycle sells only quantities recovered during that run through the workshop summoning bell."));
         ImGui.EndDisabled();
         foreach (var entry in cycle.Running ? cycle.History : config.SubmarineCycleLastReport)
             ImGui.TextWrapped(entry);

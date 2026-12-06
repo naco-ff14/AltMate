@@ -22,9 +22,59 @@ internal sealed unsafe partial class SubmarineCycle
     private bool saleFinished;
     private ulong selectedRetainerId;
     private SellItemDelegate? sellItem;
-    private (uint Id, int Before, int Quantity, bool Split, long Deadline)? pendingInventoryChange;
-    private readonly Dictionary<uint, int> inventoryBeforeVoyages = new();
-    private readonly Dictionary<uint, int> saleGoals = new();
+    private (RewardItem Item, int Before, int Quantity, bool Split, long Deadline)? pendingInventoryChange;
+    private readonly Dictionary<RewardItem, int> inventoryBeforeVoyages = new();
+    private readonly Dictionary<RewardItem, int> saleGoals = new();
+    private readonly List<string> skippedSales = new();
+
+    internal void StartSaleOnly(ulong expectedCharacterId)
+    {
+        if (Running) return;
+        try
+        {
+            ValidateStart(requireTravel: false);
+            if (Plugin.PlayerState.ContentId != expectedCharacterId)
+                throw new InvalidOperationException("キャラクターが切り替わりました。売却をやり直してください。");
+            var housing = HousingManager.Instance();
+            if (housing == null || !housing->IsInWorkshop())
+                throw new InvalidOperationException("地下工房に入ってから売却を開始してください。");
+            var active = RequireCharacter(Plugin.PlayerState.ContentId);
+            var items = Plugin.DataManager.GetExcelSheet<Item>();
+            var isProtected = Plugin.PluginInterface.GetIpcSubscriber<uint, bool>(Ar + "IsItemProtected");
+            saleGoals.Clear();
+            inventoryBeforeVoyages.Clear();
+            foreach (var id in plugin.Configuration.SubmarineCycleSellItems)
+            {
+                var row = items.GetRowOrDefault(id);
+                if (row is null || row.Value.PriceLow == 0 || isProtected.InvokeFunc(id)) continue;
+                AddSaleGoal(new RewardItem(id, false));
+                AddSaleGoal(new RewardItem(id, true));
+            }
+            if (saleGoals.Count == 0)
+                throw new InvalidOperationException("売却リストにある売却可能な品が、現在のキャラの所持品にありません。");
+
+            InitializeSell();
+            AcquireAccountLease(active.Account);
+            current = active;
+            queue.Clear();
+            rewards.Clear();
+            sold.Clear();
+            skippedSales.Clear();
+            History.Clear();
+            SaleOnly = true;
+            Running = true;
+            Enter(Stage.Bell);
+        }
+        catch (Exception ex) { Stop(ex.Message); }
+
+        void AddSaleGoal(RewardItem item)
+        {
+            var quantity = BagSlots(item).Sum(x => x.Quantity);
+            if (quantity == 0) return;
+            saleGoals[item] = quantity;
+            inventoryBeforeVoyages[item] = 0;
+        }
+    }
 
     private void InitializeSell()
     {
@@ -54,13 +104,15 @@ internal sealed unsafe partial class SubmarineCycle
         sawResult = true;
         foreach (var item in vessel->GatheredData)
         {
-            Add(item.ItemIdPrimary, item.ItemCountPrimary);
-            Add(item.ItemIdAdditional, item.ItemCountAdditional);
+            Add(item.ItemIdPrimary, item.ItemCountPrimary, item.ItemHQPrimary);
+            Add(item.ItemIdAdditional, item.ItemCountAdditional, item.ItemHQAdditional);
         }
 
-        void Add(uint id, int amount)
+        void Add(uint id, int amount, bool highQuality)
         {
-            if (id != 0 && amount > 0) rewards[id] = rewards.GetValueOrDefault(id) + amount;
+            if (id == 0 || amount <= 0) return;
+            var item = new RewardItem(id, highQuality);
+            rewards[item] = rewards.GetValueOrDefault(item) + amount;
         }
     }
 
@@ -69,15 +121,25 @@ internal sealed unsafe partial class SubmarineCycle
         if (!expectedReturns.IsSubsetOf(voyages))
             throw new InvalidOperationException("帰還結果をすべて記録できなかったため、売却を中止しました。");
         saleGoals.Clear();
-        foreach (var (id, quantity) in rewards)
+        var itemSheet = Plugin.DataManager.GetExcelSheet<Item>();
+        foreach (var (item, quantity) in rewards)
         {
-            if (!sellItems.Contains(id)) continue;
-            var increase = BagSlots(id).Sum(x => x.Quantity) - inventoryBeforeVoyages.GetValueOrDefault(id);
-            if (increase < quantity)
-                throw new InvalidOperationException($"回収品 {id} の所持数が一致しません。AutoRetainerの自動売却・破棄を確認してください。");
-            saleGoals[id] = quantity;
+            if (!sellItems.Contains(item.Id)) continue;
+            var currentQuantity = BagSlots(item).Sum(x => x.Quantity);
+            if (!inventoryBeforeVoyages.TryGetValue(item, out var previousQuantity) ||
+                currentQuantity - previousQuantity < quantity)
+            {
+                var name = item.DisplayName(itemSheet);
+                var before = inventoryBeforeVoyages.ContainsKey(item) ? previousQuantity.ToString() : "未記録";
+                skippedSales.Add($"{name}（回収 {quantity}個、所持 {before} → {currentQuantity}個）");
+                continue;
+            }
+            saleGoals[item] = quantity;
         }
-        Enter(Stage.Bell, 90);
+        if (saleGoals.Count == 0)
+            CompleteCharacter("帰還・出航完了");
+        else
+            Enter(Stage.Bell, 90);
     }
 
     private void UpdateBell()
@@ -146,7 +208,7 @@ internal sealed unsafe partial class SubmarineCycle
         if (saleFinished && !Plugin.Condition[ConditionFlag.OccupiedSummoningBell])
         {
             RestoreRetainerAutomation();
-            CompleteCharacter("帰還・出航・リテイナー売却完了");
+            CompleteCharacter(SaleOnly ? "リテイナー売却完了" : "帰還・出航・リテイナー売却完了");
             return;
         }
         if (Plugin.TargetManager.Target?.EntityId != interactionTarget)
@@ -156,7 +218,7 @@ internal sealed unsafe partial class SubmarineCycle
             throw new InvalidOperationException("ベルで別のAutoRetainer処理が開始されました。");
         if (pendingInventoryChange is { } pending)
         {
-            var currentSlots = BagSlots(pending.Id);
+            var currentSlots = BagSlots(pending.Item);
             var quantity = currentSlots.Sum(x => x.Quantity);
             var confirmed = pending.Split
                 ? quantity == pending.Before && currentSlots.Any(x => x.Quantity == pending.Quantity)
@@ -168,7 +230,7 @@ internal sealed unsafe partial class SubmarineCycle
                 return;
             }
             if (!pending.Split)
-                sold[pending.Id] = sold.GetValueOrDefault(pending.Id) + pending.Quantity;
+                sold[pending.Item] = sold.GetValueOrDefault(pending.Item) + pending.Quantity;
             pendingInventoryChange = null;
         }
 
@@ -195,23 +257,24 @@ internal sealed unsafe partial class SubmarineCycle
             throw new InvalidOperationException("選択したリテイナーを確認できません。");
 
         var goal = saleGoals.FirstOrDefault(x => sold.GetValueOrDefault(x.Key) < x.Value);
-        if (goal.Key == 0)
+        if (goal.Key.Id == 0)
         {
             saleFinished = true;
             retainer->Hide();
             return;
         }
 
-        var id = goal.Key;
-        var item = Plugin.DataManager.GetExcelSheet<Item>().GetRowOrDefault(id);
-        if (item is null || item.Value.PriceLow == 0 ||
+        var item = goal.Key;
+        var id = item.Id;
+        var row = Plugin.DataManager.GetExcelSheet<Item>().GetRowOrDefault(id);
+        if (row is null || row.Value.PriceLow == 0 ||
             Plugin.PluginInterface.GetIpcSubscriber<uint, bool>(Ar + "IsItemProtected").InvokeFunc(id))
             throw new InvalidOperationException($"保護されているか売却できないアイテムです（{id}）。");
 
-        var slots = BagSlots(id);
-        var remaining = goal.Value - sold.GetValueOrDefault(id);
+        var slots = BagSlots(item);
+        var remaining = goal.Value - sold.GetValueOrDefault(item);
         var before = slots.Sum(x => x.Quantity);
-        if (before - inventoryBeforeVoyages.GetValueOrDefault(id) < remaining)
+        if (!inventoryBeforeVoyages.TryGetValue(item, out var previousQuantity) || before - previousQuantity < remaining)
             throw new InvalidOperationException($"売却前の所持数が回収記録と一致しません（{id}）。");
 
         var slot = slots.FirstOrDefault(x => x.Quantity <= remaining);
@@ -219,18 +282,27 @@ internal sealed unsafe partial class SubmarineCycle
         {
             var commandModule = &((AgentRetainer*)retainer)->InventoryContextEvent;
             sellItem!((nint)commandModule, slot.Index, slot.Container, 0, HaveRetainerSellItem);
-            pendingInventoryChange = (id, before, slot.Quantity, false, Environment.TickCount64 + 5000);
+            pendingInventoryChange = (item, before, slot.Quantity, false, Environment.TickCount64 + 5000);
             return;
         }
 
         slot = slots[0];
         InventoryManager.Instance()->SplitItem(slot.Container, slot.Index, remaining);
-        pendingInventoryChange = (id, before, remaining, true, Environment.TickCount64 + 5000);
+        pendingInventoryChange = (item, before, remaining, true, Environment.TickCount64 + 5000);
     }
 
     private readonly record struct BagSlot(InventoryType Container, ushort Index, int Quantity);
 
-    private static List<BagSlot> BagSlots(uint itemId)
+    private readonly record struct RewardItem(uint Id, bool HighQuality)
+    {
+        public string DisplayName(Lumina.Excel.ExcelSheet<Item> items)
+        {
+            var name = items.GetRowOrDefault(Id)?.Name.ToString() ?? Id.ToString();
+            return HighQuality ? $"{name} HQ" : name;
+        }
+    }
+
+    private static List<BagSlot> BagSlots(RewardItem item)
     {
         var result = new List<BagSlot>();
         var inventory = InventoryManager.Instance();
@@ -243,8 +315,8 @@ internal sealed unsafe partial class SubmarineCycle
             for (ushort i = 0; i < bag->Size; i++)
             {
                 var slot = bag->GetInventorySlot(i);
-                if (slot != null && slot->ItemId == itemId && slot->Quantity > 0 &&
-                    slot->Flags == InventoryItem.ItemFlags.None)
+                if (slot != null && slot->ItemId == item.Id && slot->Quantity > 0 &&
+                    slot->Flags == (item.HighQuality ? InventoryItem.ItemFlags.HighQuality : InventoryItem.ItemFlags.None))
                     result.Add(new BagSlot(type, i, slot->Quantity));
             }
         }

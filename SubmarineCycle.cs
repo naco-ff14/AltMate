@@ -44,10 +44,11 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     private bool housingTeleportRequested;
     private uint interactionTarget;
     private readonly HashSet<string> voyages = new();
-    private readonly Dictionary<uint, int> rewards = new();
-    private readonly Dictionary<uint, int> sold = new();
+    private readonly Dictionary<RewardItem, int> rewards = new();
+    private readonly Dictionary<RewardItem, int> sold = new();
     private HashSet<uint> sellItems = new();
     private FileStream? accountLease;
+    internal bool SaleOnly { get; private set; }
 
     internal readonly record struct Character(ulong Id, string Name, int Account);
     internal bool Running { get; private set; }
@@ -133,12 +134,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         if (Running) return;
         try
         {
-            if (!IsReady || Occupied)
-                throw new InvalidOperationException("ログインし、操作可能な状態で開始してください。");
-            if (plugin.Configuration.LinkEnabled)
-                throw new InvalidOperationException("連携操作を停止してから開始してください。");
-            if (Call(Ar + "GetMultiModeStatus") || Call(Ar + "IsBusy") || Call("Lifestream.IsBusy"))
-                throw new InvalidOperationException("AutoRetainerのマルチモードや既存の移動・作業を停止してください。");
+            ValidateStart(requireTravel: true);
             var characters = selected.Distinct().Select(RequireCharacter).ToArray();
             var active = RequireCharacter(Plugin.PlayerState.ContentId);
             if (characters.Length == 0 || characters.Any(x => x.Account != active.Account))
@@ -147,10 +143,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
             if (sellItems.Count > 0)
                 InitializeSell();
 
-            var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AltMate");
-            Directory.CreateDirectory(directory);
-            accountLease = new FileStream(Path.Combine(directory, $"submarine-cycle-{active.Account}.lock"),
-                FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            AcquireAccountLease(active.Account);
             queue.Clear();
             foreach (var character in characters) queue.Enqueue(character);
             History.Clear();
@@ -160,11 +153,31 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         catch (Exception ex) { Stop(ex.Message); }
     }
 
+    private void ValidateStart(bool requireTravel)
+    {
+        if (!IsReady || Occupied || Plugin.Condition[ConditionFlag.OccupiedSummoningBell])
+            throw new InvalidOperationException("ログインし、操作可能な状態で開始してください。");
+        if (plugin.Configuration.LinkEnabled)
+            throw new InvalidOperationException("連携操作を停止してから開始してください。");
+        if (Call(Ar + "GetMultiModeStatus") || Call(Ar + "IsBusy") ||
+            (requireTravel && Call("Lifestream.IsBusy")))
+            throw new InvalidOperationException("AutoRetainerのマルチモードや既存の移動・作業を停止してください。");
+    }
+
+    private void AcquireAccountLease(int account)
+    {
+        var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AltMate");
+        Directory.CreateDirectory(directory);
+        accountLease = new FileStream(Path.Combine(directory, $"submarine-cycle-{account}.lock"),
+            FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+
     internal void Stop(string reason = "周回を停止しました。")
     {
-        if (Running && rewards.Count > 0)
+        if (Running && (rewards.Count > 0 || sold.Count > 0))
             SaveReport("途中停止");
         Running = false;
+        SaleOnly = false;
         queue.Clear();
         StopMovement();
         RestoreRetainerAutomation();
@@ -182,6 +195,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         enabledSubmarines.Clear();
         expectedReturns.Clear();
         inventoryBeforeVoyages.Clear();
+        skippedSales.Clear();
         panelSeen = false;
         voyageWorkSeen = false;
         workshopMovementRequested = false;
@@ -450,7 +464,13 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
             foreach (var vessel in data.OfflineSubmarineData)
                 if (vessel.ReturnTime != 0 && vessel.ReturnTime <= now && data.EnabledSubs.Contains(vessel.Name))
                     expectedReturns.Add(vessel.Name);
-            foreach (var id in sellItems) inventoryBeforeVoyages[id] = BagSlots(id).Sum(x => x.Quantity);
+            foreach (var id in sellItems)
+            {
+                var normal = new RewardItem(id, false);
+                var highQuality = new RewardItem(id, true);
+                inventoryBeforeVoyages[normal] = BagSlots(normal).Sum(x => x.Quantity);
+                inventoryBeforeVoyages[highQuality] = BagSlots(highQuality).Sum(x => x.Quantity);
+            }
         }
         if (!ApproachAndInteract(panel)) return;
         Enter(Stage.Voyages, 420);
@@ -504,7 +524,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         if (panelIdleSince == 0) panelIdleSince = tick;
         if (tick - panelIdleSince < 900) return;
 
-        if (rewards.Keys.Any(sellItems.Contains))
+        if (rewards.Keys.Any(item => sellItems.Contains(item.Id)))
             PrepareSale();
         else if (!expectedReturns.IsSubsetOf(voyages))
             throw new InvalidOperationException("帰還結果をすべて記録できませんでした。");
@@ -522,15 +542,22 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     {
         SaveReport(outcome);
         rewards.Clear();
-        Advance();
+        if (SaleOnly)
+        {
+            sold.Clear();
+            Stop("売却が完了しました。");
+        }
+        else
+            Advance();
     }
 
     private void SaveReport(string outcome)
     {
         var itemSheet = Plugin.DataManager.GetExcelSheet<Item>();
-        var items = rewards.Select(x => $"{itemSheet.GetRowOrDefault(x.Key)?.Name.ToString() ?? x.Key.ToString()}×{x.Value}");
+        var items = rewards.Select(x => $"{x.Key.DisplayName(itemSheet)}×{x.Value}");
         var saleSummary = sold.Count == 0 ? "" : $" / 売却 {sold.Values.Sum()}個";
-        History.Add($"{current.Name}：{outcome}{saleSummary} / {(rewards.Count == 0 ? "回収品なし" : string.Join("、", items))}");
+        var skippedSummary = skippedSales.Count == 0 ? "" : $" / 所持数不一致で売却見送り {string.Join("、", skippedSales)}";
+        History.Add($"{current.Name}：{outcome}{saleSummary}{skippedSummary} / {(rewards.Count == 0 ? "回収品なし" : string.Join("、", items))}");
         plugin.Configuration.SubmarineCycleLastReport = History.ToList();
         plugin.SaveSharedSettings();
     }
