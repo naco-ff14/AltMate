@@ -43,7 +43,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     private HashSet<uint> sellItems = new();
     private FileStream? accountLease;
 
-    private readonly record struct Character(ulong Id, string Name, int Account);
+    internal readonly record struct Character(ulong Id, string Name, int Account);
     internal bool Running { get; private set; }
     internal string Status { get; private set; } = "";
     internal List<string> History { get; } = new();
@@ -65,36 +65,58 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         ConditionFlag.OccupiedInCutSceneEvent, ConditionFlag.WatchingCutscene, ConditionFlag.WatchingCutscene78,
         ConditionFlag.Casting, ConditionFlag.Crafting, ConditionFlag.Gathering, ConditionFlag.TradeOpen);
 
-    private static object? ReadOffline(ulong id) => Plugin.PluginInterface
-        .GetIpcSubscriber<ulong, object?>("AutoRetainer.GetOfflineCharacterData").InvokeFunc(id);
-
-    private static T Field<T>(object? data, string name, T fallback) =>
-        data?.GetType().GetField(name)?.GetValue(data) is T value ? value : fallback;
-
-    private static Character ReadCharacter(ulong id)
+    private sealed class OfflineCharacter
     {
-        var data = ReadOffline(id);
-        var name = Field(data, "Name", "");
-        var world = Field(data, "World", "");
-        var account = Field(data, "ServiceAccount", -1);
-        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(world) || account < 0)
-            throw new InvalidOperationException($"AutoRetainerのキャラ・サービスアカウントを確認できません（{id}）。");
-        return new Character(id, $"{name}@{world}", account);
+        public string Name { get; set; } = "";
+        public string World { get; set; } = "";
+        public int ServiceAccount { get; set; } = -1;
+        public HashSet<string> EnabledSubs { get; set; } = [];
+        public HashSet<string> EnabledAirships { get; set; } = [];
+        public List<OfflineVessel> OfflineSubmarineData { get; set; } = [];
     }
 
-    internal static HashSet<ulong> GetConfirmedCharacterIds(ulong currentId)
+    private sealed class OfflineVessel
     {
+        public string Name { get; set; } = "";
+        public uint ReturnTime { get; set; }
+    }
+
+    private static OfflineCharacter? ReadOffline(ulong id) => Plugin.PluginInterface
+        .GetIpcSubscriber<ulong, OfflineCharacter?>("AutoRetainer.GetOfflineCharacterData").InvokeFunc(id);
+
+    private static Character? ReadCharacter(ulong id)
+    {
+        var data = ReadOffline(id);
+        if (data is null || string.IsNullOrWhiteSpace(data.Name) || string.IsNullOrWhiteSpace(data.World) ||
+            data.ServiceAccount < 0)
+            return null;
+        return new Character(id, $"{data.Name}@{data.World}", data.ServiceAccount);
+    }
+
+    private static Character RequireCharacter(ulong id) => ReadCharacter(id) ??
+        throw new InvalidOperationException($"AutoRetainerのキャラ・サービスアカウントを確認できません（{id}）。");
+
+    internal static Character[] GetConfirmedCharacters(ulong currentId, out string error)
+    {
+        error = "";
         if (currentId == 0) return [];
         try
         {
-            var account = ReadCharacter(currentId).Account;
+            var account = RequireCharacter(currentId).Account;
             var registered = Plugin.PluginInterface
                 .GetIpcSubscriber<List<ulong>>("AutoRetainer.GetRegisteredCIDs").InvokeFunc();
-            return registered.Where(id => Field(ReadOffline(id), "ServiceAccount", -1) == account).ToHashSet();
+            return registered.Select(ReadCharacter)
+                .OfType<Character>()
+                .Where(character => character.Account == account)
+                .OrderByDescending(character => character.Id == currentId)
+                .ThenBy(character => character.Name)
+                .ToArray();
         }
         catch (Exception ex)
         {
             Plugin.Log.Verbose(ex, "潜水艦周回のキャラクター一覧を確認できませんでした。");
+            error = Loc.L("AutoRetainerのキャラ情報を取得できません。AutoRetainerと現在のキャラの登録を確認してください。",
+                "Could not read AutoRetainer characters. Check that AutoRetainer and the current character are registered.");
             return [];
         }
     }
@@ -110,8 +132,8 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
                 throw new InvalidOperationException("連携操作を停止してから開始してください。");
             if (Call(Ar + "GetMultiModeStatus") || Call(Ar + "IsBusy") || Call("Lifestream.IsBusy"))
                 throw new InvalidOperationException("AutoRetainerのマルチモードや既存の移動・作業を停止してください。");
-            var characters = selected.Distinct().Select(ReadCharacter).ToArray();
-            var active = ReadCharacter(Plugin.PlayerState.ContentId);
+            var characters = selected.Distinct().Select(RequireCharacter).ToArray();
+            var active = RequireCharacter(Plugin.PlayerState.ContentId);
             if (characters.Length == 0 || characters.Any(x => x.Account != active.Account))
                 throw new InvalidOperationException("現在と同じサービスアカウントのキャラを選択してください。");
             if (characters.Any(x => x.Id != active.Id) && !Call(Ar + "CanAutoLogin"))
@@ -119,9 +141,9 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
             foreach (var character in characters)
             {
                 var data = ReadOffline(character.Id);
-                if (Field(data, "EnabledSubs", new HashSet<string>()).Count == 0)
+                if ((data is null || data.EnabledSubs.Count == 0))
                     throw new InvalidOperationException($"{character.Name}の潜水艦をAutoRetainerで有効にしてください。");
-                if (Field(data, "EnabledAirships", new HashSet<string>()).Count > 0)
+                if (data.EnabledAirships.Count > 0)
                     throw new InvalidOperationException($"{character.Name}の飛空艇自動処理をAutoRetainerで無効にしてください。");
             }
             sellItems = plugin.Configuration.SubmarineCycleSellItems.ToHashSet();
@@ -327,22 +349,15 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         var panel = FindNamedObject(2005274);
         if (panel is null) return;
         var data = ReadOffline(current.Id);
-        var enabled = Field(data, "EnabledSubs", new HashSet<string>());
-        if (enabled.Count == 0)
+        if (data is null || data.EnabledSubs.Count == 0)
             throw new InvalidOperationException("AutoRetainerで有効な潜水艦がありません。");
         if (Vector3.DistanceSquared(Plugin.ObjectTable.LocalPlayer!.Position, panel.Position) <= 9f)
         {
-            enabledSubmarines.UnionWith(enabled);
+            enabledSubmarines.UnionWith(data.EnabledSubs);
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var vessels = Field<System.Collections.IEnumerable?>(data, "OfflineSubmarineData", null);
-            if (vessels is not null)
-                foreach (var vessel in vessels)
-                {
-                    var name = Field(vessel, "Name", "");
-                    var returnTime = Field(vessel, "ReturnTime", 0u);
-                    if (returnTime != 0 && returnTime <= now && enabled.Contains(name))
-                        expectedReturns.Add(name);
-                }
+            foreach (var vessel in data.OfflineSubmarineData)
+                if (vessel.ReturnTime != 0 && vessel.ReturnTime <= now && data.EnabledSubs.Contains(vessel.Name))
+                    expectedReturns.Add(vessel.Name);
             foreach (var id in sellItems) inventoryBeforeVoyages[id] = BagSlots(id).Sum(x => x.Quantity);
         }
         if (!ApproachAndInteract(panel)) return;
@@ -363,13 +378,9 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         if (!panelSeen || elapsed < 3000) return;
 
         var data = ReadOffline(current.Id);
-        var vessels = Field<System.Collections.IEnumerable?>(data, "OfflineSubmarineData", null);
-        var underway = new HashSet<string>(StringComparer.Ordinal);
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        if (vessels is not null)
-            foreach (var vessel in vessels)
-                if (Field(vessel, "ReturnTime", 0u) > now)
-                    underway.Add(Field(vessel, "Name", ""));
+        var underway = data?.OfflineSubmarineData.Where(vessel => vessel.ReturnTime > now)
+            .Select(vessel => vessel.Name).ToHashSet(StringComparer.Ordinal) ?? [];
         if (!enabledSubmarines.IsSubsetOf(underway))
         {
             if (Occupied && (voyageWorkSeen || elapsed < 30000)) return;

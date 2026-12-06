@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using Dalamud.Bindings.ImGui;
 
@@ -9,7 +8,8 @@ public sealed partial class MainWindow
 {
     private string submarineSaleSearch = "";
     private (uint Id, string Name)[] submarineSaleMatches = [];
-    private HashSet<ulong> submarineConfirmedCharacters = [];
+    private SubmarineCycle.Character[] submarineConfirmedCharacters = [];
+    private string submarineRosterError = "";
     private ulong submarineRosterOwner;
     private long submarineRosterRefreshAt;
 
@@ -23,11 +23,10 @@ public sealed partial class MainWindow
         {
             submarineRosterOwner = currentId;
             submarineRosterRefreshAt = now + 3000;
-            submarineConfirmedCharacters = SubmarineCycle.GetConfirmedCharacterIds(currentId);
+            submarineConfirmedCharacters = SubmarineCycle.GetConfirmedCharacters(currentId, out submarineRosterError);
         }
-        var characters = OrderedCharacters().Where(x => submarineConfirmedCharacters.Contains(x.ContentId)).ToArray();
-        var selection = config.SubmarineCycleCharacters.Where(id => submarineConfirmedCharacters.Contains(id) &&
-            characters.Any(character => character.ContentId == id)).ToArray();
+        var characters = submarineConfirmedCharacters;
+        var selection = config.SubmarineCycleCharacters.Where(id => characters.Any(character => character.Id == id)).ToArray();
 
         if (cycle.Running)
         {
@@ -46,16 +45,18 @@ public sealed partial class MainWindow
             "AutoRetainerで潜水艦の自動再出航をオン、マルチモードと航海後の自動売却・破棄をオフにしてください。FC宅への遠距離移動にはLifestreamのFC宅登録を使用します。",
             "Enable submarine auto-resend in AutoRetainer and turn off Multi Mode and automatic selling/discarding after voyages. Remote FC travel uses the Lifestream estate registration."));
         ImGui.BeginDisabled(cycle.Running);
-        if (characters.Length == 0)
+        if (submarineRosterError.Length > 0)
+            ImGui.TextWrapped(submarineRosterError);
+        else if (characters.Length == 0)
             ImGui.TextDisabled(Loc.L("AutoRetainerで確認済みの同一アカウントのキャラがいません。",
                 "No characters on this service account have been confirmed in AutoRetainer."));
         foreach (var character in characters)
         {
-            var id = character.ContentId;
+            var id = character.Id;
             var order = Array.IndexOf(selection, id);
             var selected = order >= 0;
-            var label = selected ? $"{order + 1}. {character.CharacterName}" : character.CharacterName;
-            if (ImGui.Checkbox($"{label} @ {character.WorldName}##subcycle-{id}", ref selected))
+            var label = selected ? $"{order + 1}. {character.Name}" : character.Name;
+            if (ImGui.Checkbox($"{label}##subcycle-{id}", ref selected))
             {
                 if (selected) config.SubmarineCycleCharacters.Add(id);
                 else config.SubmarineCycleCharacters.Remove(id);
