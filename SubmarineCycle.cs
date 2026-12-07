@@ -260,6 +260,8 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
 
     internal bool TraceMovement;
     private Vector3? tracePosition;
+    private float previousFacing, startFacing, peakTurn, peakStick;
+    private ulong traceCharacter;
     private Vector2 previousStick;
     private uint traceZone;
     private long stillSince, lastMotion, motionStart, lastCommand, cycleEnd;
@@ -288,6 +290,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         Plugin.Log.Information($"[AM-Drift] {reason} zone={Plugin.ClientState.TerritoryType} " +
             $"cycle={(Running ? stage.ToString() : "idle")} endAgoMs={Age(cycleEnd)} link={plugin.Configuration.LinkEnabled} " +
             $"last={command} agoMs={Age(lastCommand)} smoothWriteAgoMs={Age(SmoothFollowController.LastWriteTick)} " +
+            $"facingDeg={Plugin.ObjectTable.LocalPlayer?.Rotation * (180f / MathF.PI):F1} " +
             $"stickPrev={previousStick} stick={Plugin.Gamepad.LeftStick} ownMove={moving} pending={approachPath != null} " +
             $"nav={Probe("vnavmesh.Path.IsRunning")} simple={Probe("vnavmesh.SimpleMove.PathfindInProgress")} " +
             $"li={Probe("Lifestream.IsBusy")} ar={Probe(Ar + "IsBusy")}");
@@ -304,11 +307,14 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
             tracePosition = null;
             return;
         }
+        var facing = player.Rotation;
+        var character = player.GameObjectId;
         var stick = Plugin.Gamepad.LeftStick;
         var pos = player.Position;
         var zone = Plugin.ClientState.TerritoryType;
-        if (tracePosition is not { } prev || zone != traceZone || gap > 500)
+        if (tracePosition is not { } prev || zone != traceZone || character != traceCharacter || gap > 500)
         {
+            traceCharacter = character;
             traceZone = zone;
             stillSince = now;
             motionStart = 0;
@@ -316,7 +322,9 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         else
         {
             var delta = new Vector2(pos.X - prev.X, pos.Z - prev.Z).Length();
-            if (delta > 0.001f)
+            // Use the shortest signed angle even when facing crosses +/- pi.
+            var turn = MathF.IEEERemainder(facing - previousFacing, MathF.Tau);
+            if (delta > 0.001f || MathF.Abs(turn) >= 0.001f)
             {
                 if (motionStart == 0 && now - stillSince >= 500)
                 {
@@ -324,20 +332,32 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
                     distance = 0;
                     beforeStick = previousStick;
                     startStick = stick;
+                    startFacing = previousFacing;
+                    peakTurn = peakStick = 0;
                 }
-                distance += delta;
+                if (motionStart != 0)
+                {
+                    var angle = MathF.IEEERemainder(facing - startFacing, MathF.Tau);
+                    if (MathF.Abs(angle) > MathF.Abs(peakTurn)) peakTurn = angle;
+                    peakStick = MathF.Max(peakStick, stick.LengthSquared());
+                    distance += delta;
+                }
                 lastMotion = stillSince = now;
             }
             else if (motionStart != 0 && now - lastMotion >= 200)
             {
-                if (lastMotion - motionStart <= 700 && now >= nextTrace)
+                if (lastMotion - motionStart <= 700 && now >= nextTrace && (distance > 0.001f || MathF.Abs(peakTurn) >= MathF.PI / 180f))
                 {
                     nextTrace = now + 3000;
-                    TraceSnapshot($"burst spanMs={lastMotion - motionStart} distance={distance:F3} before={beforeStick} start={startStick}");
+                    var kind = distance <= 0.001f ? "turn" : "burst";
+                    TraceSnapshot($"{kind} spanMs={lastMotion - motionStart} distance={distance:F3} " +
+                        $"fromDeg={startFacing * 180f / MathF.PI:F1} peakTurnDeg={peakTurn * 180f / MathF.PI:F1} " +
+                        $"before={beforeStick} start={startStick} peakStick={MathF.Sqrt(peakStick):F3}");
                 }
                 motionStart = 0;
             }
         }
+        previousFacing = facing;
         previousStick = stick;
         tracePosition = pos;
     }
