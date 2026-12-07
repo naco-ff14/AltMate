@@ -16,6 +16,12 @@ public sealed unsafe class GilTracker : IDisposable
 {
     private readonly Plugin plugin;
     private DateTime lastCheckUtc;
+    private uint resultOpenedAt;
+    private void OnResultOpened(AddonEvent _, AddonArgs __)
+    {
+        resultOpenedAt = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        lastCheckUtc = default;
+    }
     private readonly FreeCompanyChestSession chestSession = new();
     private readonly CompanyCreditObservation companyCreditObservation = new();
     private readonly CompanyCreditObservation creditShopObservation = new();
@@ -28,6 +34,7 @@ public sealed unsafe class GilTracker : IDisposable
     {
         this.plugin = plugin;
         Plugin.Framework.Update += OnFrameworkUpdate;
+        Plugin.AddonLifecycle.RegisterListener(AddonEvent.PostSetup, "AirShipExplorationResult", OnResultOpened);
         Plugin.GameInventory.InventoryChangedRaw += OnInventoryChanged;
         Plugin.AddonLifecycle.RegisterListener(AddonEvent.PostSetup, "FreeCompanyChest", OnChestOpened);
         Plugin.AddonLifecycle.RegisterListener(AddonEvent.PreFinalize, "FreeCompanyChest", OnChestClosing);
@@ -481,10 +488,14 @@ public sealed unsafe class GilTracker : IDisposable
         return true;
     }
 
-    private static bool CaptureTreasureVoyage(FreeCompanyGilRecord fc, DateTime nowUtc)
+    private bool CaptureTreasureVoyage(FreeCompanyGilRecord fc, DateTime nowUtc)
     {
-        if (Plugin.GameGui.GetAddonByName("AirShipExplorationResult").Address == nint.Zero)
+        var result = (AtkUnitBase*)Plugin.GameGui.GetAddonByName("AirShipExplorationResult").Address;
+        if (result == null || !result->IsVisible)
+        {
+            resultOpenedAt = 0;
             return false;
+        }
         var territory = HousingManager.Instance()->WorkshopTerritory;
         if (territory == null)
             return false;
@@ -497,16 +508,18 @@ public sealed unsafe class GilTracker : IDisposable
         // silently limited every submarine to one lifetime revenue record. ReturnTime identifies
         // the individual voyage shown by the result window.
         var returnedAt = (uint)new DateTimeOffset(nowUtc).ToUnixTimeSeconds();
-        var voyageReturnTime = current->ReturnTime != 0 ? current->ReturnTime : returnedAt;
+        if (resultOpenedAt == 0) resultOpenedAt = returnedAt;
+        var voyageReturnTime = current->ReturnTime != 0 ? current->ReturnTime : resultOpenedAt;
         var id = $"{fc.FreeCompanyId:X16}:{voyageReturnTime}:{submarineName}";
         if (fc.TreasureVoyages.Any(x => x.Id == id))
             return false;
 
-        var itemCounts = new System.Collections.Generic.Dictionary<uint, uint>();
+        var itemCounts = new Dictionary<uint, uint>();
+        var otherItems = new Dictionary<uint, uint>();
         foreach (var gathered in current->GatheredData)
         {
-            AddTreasure(gathered.ItemIdPrimary, gathered.ItemCountPrimary);
-            AddTreasure(gathered.ItemIdAdditional, gathered.ItemCountAdditional);
+            AddDrop(gathered.ItemIdPrimary, gathered.ItemCountPrimary);
+            AddDrop(gathered.ItemIdAdditional, gathered.ItemCountAdditional);
         }
 
         var itemSheet = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>();
@@ -523,16 +536,16 @@ public sealed unsafe class GilTracker : IDisposable
             ReturnedAtUnix = returnedAt,
             TreasureGil = total,
             TreasureItems = itemCounts,
+            OtherItems = otherItems,
         });
         fc.TreasureVoyagesUpdatedAt = nowUtc.ToLocalTime();
         return true;
 
-        void AddTreasure(uint itemId, ushort count)
+        void AddDrop(uint itemId, ushort count)
         {
-            if (itemId is < 22500 or > 22507 || count == 0)
-                return;
-            itemCounts.TryGetValue(itemId, out var currentCount);
-            itemCounts[itemId] = currentCount + count;
+            if (itemId == 0 || count == 0) return;
+            var counts = itemId is >= 22500 and <= 22507 ? itemCounts : otherItems;
+            counts[itemId] = counts.GetValueOrDefault(itemId) + count;
         }
     }
 
@@ -554,6 +567,7 @@ public sealed unsafe class GilTracker : IDisposable
     public void Dispose()
     {
         Plugin.Framework.Update -= OnFrameworkUpdate;
+        Plugin.AddonLifecycle.UnregisterListener(AddonEvent.PostSetup, "AirShipExplorationResult", OnResultOpened);
         Plugin.GameInventory.InventoryChangedRaw -= OnInventoryChanged;
         Plugin.AddonLifecycle.UnregisterListener(AddonEvent.PostSetup, "FreeCompanyChest", OnChestOpened);
         Plugin.AddonLifecycle.UnregisterListener(AddonEvent.PreFinalize, "FreeCompanyChest", OnChestClosing);
