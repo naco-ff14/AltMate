@@ -181,6 +181,11 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         StopMovement();
         if (Running && (rewards.Count > 0 || sold.Count > 0))
             SaveReport("途中停止");
+        if (Running)
+        {
+            cycleEnd = Environment.TickCount64;
+            if (TraceMovement) Plugin.Log.Information($"[AM-Drift] cycle-end stage={stage}");
+        }
         Running = false;
         SaleOnly = false;
         queue.Clear();
@@ -234,6 +239,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     {
         StopMovement();
         stage = value;
+        if (TraceMovement) Plugin.Log.Information($"[AM-Drift] stage={stage}");
         deadline = Environment.TickCount64 + timeoutSeconds * 1000L;
         requested = false;
         interactionTarget = 0;
@@ -252,9 +258,93 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         }}";
     }
 
+    internal bool TraceMovement;
+    private Vector3? tracePosition;
+    private Vector2 previousStick;
+    private uint traceZone;
+    private long stillSince, lastMotion, motionStart, lastCommand, cycleEnd;
+    private string command = "none";
+    private float distance;
+    private long lastSample;
+
+    private static string Probe(string ipc)
+    {
+        try { return Call(ipc) ? "1" : "0"; }
+        catch { return "?"; }
+    }
+
+    private void TraceCommand(string action)
+    {
+        command = action;
+        lastCommand = Environment.TickCount64;
+        if (TraceMovement) Plugin.Log.Information($"[AM-Drift] stage={stage} action={action}");
+    }
+
+    internal void TraceSnapshot(string reason)
+    {
+        var now = Environment.TickCount64;
+        string Age(long tick) => tick == 0 ? "-" : (now - tick).ToString();
+        Plugin.Log.Information($"[AM-Drift] {reason} zone={Plugin.ClientState.TerritoryType} " +
+            $"cycle={(Running ? stage.ToString() : "idle")} endAgoMs={Age(cycleEnd)} link={plugin.Configuration.LinkEnabled} " +
+            $"last={command} agoMs={Age(lastCommand)} smoothWriteAgoMs={Age(SmoothFollowController.LastWriteTick)} " +
+            $"stickPrev={previousStick} stick={Plugin.Gamepad.LeftStick} ownMove={moving} pending={approachPath != null} " +
+            $"nav={Probe("vnavmesh.Path.IsRunning")} simple={Probe("vnavmesh.SimpleMove.PathfindInProgress")} " +
+            $"li={Probe("Lifestream.IsBusy")} ar={Probe(Ar + "IsBusy")}");
+    }
+
+    private void ObserveMovement(long now)
+    {
+        if (!Plugin.ClientState.IsLoggedIn || Plugin.Condition.Any(ConditionFlag.BetweenAreas, ConditionFlag.BetweenAreas51) ||
+            Plugin.ObjectTable.LocalPlayer is not { } player)
+        {
+            tracePosition = null;
+            return;
+        }
+        var pos = player.Position;
+        var zone = Plugin.ClientState.TerritoryType;
+        if (tracePosition is not { } prev || zone != traceZone || now - lastSample > 500)
+        {
+            traceZone = zone;
+            stillSince = now;
+            motionStart = 0;
+        }
+        else
+        {
+            var delta = new Vector2(pos.X - prev.X, pos.Z - prev.Z).Length();
+            if (delta > 0.001f)
+            {
+                if (motionStart == 0 && now - stillSince >= 500)
+                {
+                    motionStart = now;
+                    distance = 0;
+                    TraceSnapshot($"start delta={delta:F3}");
+                }
+                distance += delta;
+                lastMotion = stillSince = now;
+            }
+            else if (motionStart != 0 && now - lastMotion >= 200)
+            {
+                TraceSnapshot($"stop durationMs={lastMotion - motionStart} distance={distance:F3}");
+                motionStart = 0;
+            }
+        }
+        previousStick = Plugin.Gamepad.LeftStick;
+        tracePosition = pos;
+        lastSample = now;
+    }
+
     private void Update(IFramework _)
     {
         var now = Environment.TickCount64;
+        if (TraceMovement)
+        {
+            try { ObserveMovement(now); }
+            catch (Exception ex)
+            {
+                TraceMovement = false;
+                Plugin.Log.Warning(ex, "[AM-Drift] sampling stopped");
+            }
+        }
         if (!Running) return;
         if ((moving || approachPath != null) && (!IsReady || Plugin.PlayerState.ContentId != current.Id ||
             Plugin.ClientState.TerritoryType != approachZone))
@@ -404,6 +494,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         }
         if (!Plugin.CommandManager.ProcessCommand("/li ws"))
             throw new InvalidOperationException("LifestreamでFC地下工房への移動を開始できません。");
+        TraceCommand("li-ws");
         housingTeleportRequested = true;
     }
 
@@ -439,6 +530,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         if (!workshopMovementRequested && Call("Lifestream.CanMoveToWorkshop"))
         {
             Plugin.PluginInterface.GetIpcSubscriber<object>("Lifestream.MoveToWorkshop").InvokeAction();
+            TraceCommand("li-workshop");
             workshopMovementRequested = true;
             return;
         }
@@ -625,6 +717,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         Plugin.PluginInterface.GetIpcSubscriber<List<Vector3>, bool, object>("vnavmesh.Path.MoveTo")
             .InvokeAction(path.Result, false);
         moving = true;
+        TraceCommand("nav-move");
     }
 
     private bool ApproachAndInteract(IGameObject target, float interactionRange = 3f, bool checkLineOfSight = true)
@@ -648,7 +741,11 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         approachPath = null;
         if (!moving) return;
         moving = false;
-        try { Plugin.PluginInterface.GetIpcSubscriber<object>("vnavmesh.Path.Stop").InvokeAction(); }
+        try
+        {
+            Plugin.PluginInterface.GetIpcSubscriber<object>("vnavmesh.Path.Stop").InvokeAction();
+            TraceCommand("nav-stop");
+        }
         catch (Exception ex) { Plugin.Log.Verbose(ex, "潜水艦の移動を停止できませんでした。"); }
     }
 
