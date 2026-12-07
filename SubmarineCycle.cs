@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.IO;
 using System.Numerics;
+using System.Threading.Tasks;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Enums;
 using Dalamud.Game.ClientState.Objects.Types;
@@ -32,6 +33,9 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     private int houseDoorAttempts;
     private bool requested;
     private bool moving;
+    private Task<List<Vector3>>? approachPath;
+    private Vector3 approachTarget;
+    private uint approachZone;
     private bool panelSeen;
     private bool voyageWorkSeen;
     private long panelOpenedAt;
@@ -174,12 +178,12 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
 
     internal void Stop(string reason = "周回を停止しました。")
     {
+        StopMovement();
         if (Running && (rewards.Count > 0 || sold.Count > 0))
             SaveReport("途中停止");
         Running = false;
         SaleOnly = false;
         queue.Clear();
-        StopMovement();
         RestoreRetainerAutomation();
         accountLease?.Dispose();
         accountLease = null;
@@ -252,6 +256,9 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     {
         var now = Environment.TickCount64;
         if (!Running) return;
+        if ((moving || approachPath != null) && (!IsReady || Plugin.PlayerState.ContentId != current.Id ||
+            Plugin.ClientState.TerritoryType != approachZone))
+            StopMovement();
         if (stage == Stage.Voyages && IsReady && Plugin.PlayerState.ContentId == current.Id)
         {
             try { CaptureResult(); }
@@ -588,12 +595,36 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     private void Approach(Vector3 position)
     {
         var now = Environment.TickCount64;
-        if (now < nextApproachAt ||
-            Call("vnavmesh.Path.IsRunning") || Call("vnavmesh.SimpleMove.PathfindInProgress") ||
-            !Call("vnavmesh.Nav.IsReady")) return;
-        nextApproachAt = now + 1500;
-        moving = Plugin.PluginInterface.GetIpcSubscriber<Vector3, bool, float, bool>(
-            "vnavmesh.SimpleMove.PathfindAndMoveCloseTo").InvokeFunc(position, false, 2f);
+        if ((moving || approachPath != null) && Vector3.DistanceSquared(approachTarget, position) > 0.25f)
+            StopMovement();
+        if (Call("vnavmesh.Path.IsRunning")) return;
+        moving = false;
+        if (Call("vnavmesh.SimpleMove.PathfindInProgress") || !Call("vnavmesh.Nav.IsReady"))
+        {
+            approachPath = null;
+            return;
+        }
+
+        // SimpleMove can start walking after Path.Stop. Only consume a route on an active approach tick.
+        if (approachPath == null)
+        {
+            if (now < nextApproachAt) return;
+            nextApproachAt = now + 1500;
+            approachTarget = position;
+            approachZone = Plugin.ClientState.TerritoryType;
+            approachPath = Plugin.PluginInterface
+                .GetIpcSubscriber<Vector3, Vector3, bool, float, Task<List<Vector3>>>("vnavmesh.Nav.PathfindWithTolerance")
+                .InvokeFunc(Plugin.ObjectTable.LocalPlayer!.Position, position, false, 2f);
+            _ = approachPath.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+            return;
+        }
+        if (!approachPath.IsCompleted) return;
+        var path = approachPath;
+        approachPath = null;
+        if (!path.IsCompletedSuccessfully || path.Result.Count == 0) return;
+        Plugin.PluginInterface.GetIpcSubscriber<List<Vector3>, bool, object>("vnavmesh.Path.MoveTo")
+            .InvokeAction(path.Result, false);
+        moving = true;
     }
 
     private bool ApproachAndInteract(IGameObject target, float interactionRange = 3f, bool checkLineOfSight = true)
@@ -614,6 +645,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
 
     private void StopMovement()
     {
+        approachPath = null;
         if (!moving) return;
         moving = false;
         try { Plugin.PluginInterface.GetIpcSubscriber<object>("vnavmesh.Path.Stop").InvokeAction(); }
