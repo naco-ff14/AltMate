@@ -1134,6 +1134,11 @@ public sealed partial class MainWindow : Window
                 DrawSubmarineTreasureRevenue();
                 ImGui.EndTabItem();
             }
+            if (ImGui.BeginTabItem(Loc.L("取得アイテム", "Voyage Items")))
+            {
+                DrawVoyageItems();
+                ImGui.EndTabItem();
+            }
             if (ImGui.BeginTabItem(Loc.L("自動周回", "Voyage Cycle")))
             {
                 DrawSubmarineCycle();
@@ -1207,6 +1212,104 @@ public sealed partial class MainWindow : Window
                 DrawSubmarineRow(fc, submarine);
             ImGui.EndTable();
         }
+    }
+
+    private ulong itemCompany;
+    private DateTime itemMonth = new(DateTime.Now.Year, DateTime.Now.Month, 1);
+    private long refreshItemsAt;
+    private (string Name, long Month, long Total)[] voyageRows = [];
+    private long monthUnits, totalUnits;
+
+    private void DrawVoyageItems()
+    {
+        var companies = plugin.Configuration.FreeCompanyGil;
+        var all = Loc.L("全FC", "All FCs");
+        string Label(FreeCompanyGilRecord fc) => $"{DisplayFcName(fc.Name)}（{fc.WorldName}）";
+        if (itemCompany != 0 && !companies.ContainsKey(itemCompany))
+        {
+            itemCompany = 0;
+            refreshItemsAt = 0;
+        }
+        if (ImGui.BeginCombo("FC##voyage-items", itemCompany == 0 ? all : Label(companies[itemCompany])))
+        {
+            if (ImGui.Selectable(all, itemCompany == 0)) { itemCompany = 0; refreshItemsAt = 0; }
+            foreach (var (id, fc) in companies.OrderBy(x => x.Value.Name))
+                if (ImGui.Selectable($"{Label(fc)}##{id}", itemCompany == id))
+                {
+                    itemCompany = id;
+                    refreshItemsAt = 0;
+                }
+            ImGui.EndCombo();
+        }
+        if (ImGui.SmallButton("◀##items-prev") && itemMonth.Year > 1)
+        {
+            itemMonth = itemMonth.AddMonths(-1);
+            refreshItemsAt = 0;
+        }
+        ImGui.SameLine();
+        ImGui.TextUnformatted(itemMonth.ToString("yyyy/MM"));
+        ImGui.SameLine();
+        if (ImGui.SmallButton("▶##items-next") && itemMonth.AddMonths(1) <= DateTime.Now)
+        {
+            itemMonth = itemMonth.AddMonths(1);
+            refreshItemsAt = 0;
+        }
+        var now = Environment.TickCount64;
+        if (now >= refreshItemsAt)
+        {
+            refreshItemsAt = now + 5000;
+            var totals = new System.Collections.Generic.Dictionary<uint, (long Month, long Total)>();
+            var start = new DateTimeOffset(itemMonth).ToUnixTimeSeconds();
+            var end = new DateTimeOffset(itemMonth.AddMonths(1)).ToUnixTimeSeconds();
+            foreach (var (id, fc) in companies)
+            {
+                if (itemCompany != 0 && itemCompany != id) continue;
+                foreach (var voyage in fc.TreasureVoyages)
+                {
+                    var selected = voyage.ReturnedAtUnix >= start && voyage.ReturnedAtUnix < end;
+                    Add(voyage.TreasureItems);
+                    if (voyage.OtherItems != null) Add(voyage.OtherItems);
+                    void Add(System.Collections.Generic.Dictionary<uint, uint> items)
+                    {
+                        foreach (var (key, count) in items)
+                        {
+                            totals.TryGetValue(key, out var old);
+                            totals[key] = (old.Month + (selected ? count : 0u), old.Total + count);
+                        }
+                    }
+                }
+            }
+            var sheet = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>();
+            voyageRows = totals.Select(x => (Name: sheet.GetRowOrDefault(x.Key)?.Name.ToString() ?? $"#{x.Key}",
+                    x.Value.Month, x.Value.Total))
+                .OrderByDescending(x => x.Month).ThenByDescending(x => x.Total).ThenBy(x => x.Name).ToArray();
+            monthUnits = voyageRows.Sum(x => x.Month);
+            totalUnits = voyageRows.Sum(x => x.Total);
+        }
+        ImGui.TextDisabled(Loc.L("帰還報告を開いた月で集計（HQ・NQ合算）。導入前の記録は財宝8種のみ。",
+            "By report month, HQ and NQ combined. Older records cover only the eight treasures."));
+        ImGui.TextUnformatted(Loc.L($"選択月 {monthUnits:N0}個　累計 {totalUnits:N0}個（{voyageRows.Length:N0}種類）",
+            $"Month {monthUnits:N0}   Total {totalUnits:N0} ({voyageRows.Length:N0} types)"));
+        if (voyageRows.Length == 0)
+        {
+            ImGui.TextDisabled(Loc.L("取得記録はまだありません。", "No items recorded yet."));
+            return;
+        }
+        if (!ImGui.BeginTable("voyage-items", 3, ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY |
+            ImGuiTableFlags.BordersInnerH, new Vector2(0, -1))) return;
+        ImGui.TableSetupScrollFreeze(0, 1);
+        ImGui.TableSetupColumn(Loc.L("アイテム", "Item"), ImGuiTableColumnFlags.WidthStretch);
+        ImGui.TableSetupColumn(Loc.L("選択月", "Month"), ImGuiTableColumnFlags.WidthFixed, 100 * ImGuiHelpers.GlobalScale);
+        ImGui.TableSetupColumn(Loc.L("累計", "Total"), ImGuiTableColumnFlags.WidthFixed, 100 * ImGuiHelpers.GlobalScale);
+        ImGui.TableHeadersRow();
+        foreach (var row in voyageRows)
+        {
+            ImGui.TableNextRow();
+            if (ImGui.TableSetColumnIndex(0)) ImGui.TextUnformatted(row.Name);
+            if (ImGui.TableSetColumnIndex(1)) ImGui.TextUnformatted(row.Month.ToString("N0"));
+            if (ImGui.TableSetColumnIndex(2)) ImGui.TextUnformatted(row.Total.ToString("N0"));
+        }
+        ImGui.EndTable();
     }
 
     private void DrawSubmarineTreasureRevenue()
