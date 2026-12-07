@@ -16,7 +16,7 @@ public sealed partial class MainWindow
     private void DrawSubmarineCycle()
     {
         var cycle = plugin.SubmarineCycle;
-        if (ImGui.Checkbox(Loc.L("短い移動の調査ログ（周回終了後も継続）", "Trace short movements after cycle"), ref cycle.TraceMovement))
+        if (ImGui.Checkbox(Loc.L("短い移動・旋回の調査ログ（周回終了後も継続）", "Trace brief movement and turns after cycle"), ref cycle.TraceMovement))
             Plugin.Log.Information($"[AM-Drift] enabled={cycle.TraceMovement}");
         if (cycle.TraceMovement)
         {
