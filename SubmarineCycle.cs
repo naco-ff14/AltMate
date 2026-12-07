@@ -270,6 +270,20 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     private long lastSample, nextTrace;
     private int extraTraces;
     private Vector3 motionOrigin;
+    private readonly (long Ms, Vector2 Stick, float? Heading)[] motionSamples = new (long, Vector2, float?)[24];
+    private int sampleCount;
+
+    private string MotionTrace()
+    {
+        var trace = new System.Text.StringBuilder();
+        for (var i = 0; i < sampleCount; i++)
+        {
+            var sample = motionSamples[i];
+            if (i != 0) trace.Append('|');
+            trace.Append($"{sample.Ms}:{sample.Stick.X:F0},{sample.Stick.Y:F0}/{Degrees(sample.Heading)}");
+        }
+        return trace.ToString();
+    }
     private float? initialHeading, initialTarget;
 
     private static float? Bearing(Vector3 from, Vector3 to)
@@ -346,6 +360,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
                 {
                     motionStart = now;
                     motionOrigin = prev;
+                    sampleCount = 0;
                     initialTarget = TargetBearing(prev);
                     initialHeading = null;
                     distance = 0;
@@ -359,7 +374,10 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
                     var angle = MathF.IEEERemainder(facing - startFacing, MathF.Tau);
                     if (MathF.Abs(angle) > MathF.Abs(peakTurn)) peakTurn = angle;
                     peakStick = MathF.Max(peakStick, stick.LengthSquared());
-                    if (delta > 0.001f) initialHeading ??= Bearing(prev, pos);
+                    var heading = Bearing(prev, pos);
+                    if (delta > 0.001f) initialHeading ??= heading;
+                    if (sampleCount < motionSamples.Length)
+                        motionSamples[sampleCount++] = (now - motionStart, stick, heading);
                     distance += delta;
                 }
                 lastMotion = stillSince = now;
@@ -374,7 +392,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
                         $"before={beforeStick} start={startStick} peakStick={MathF.Sqrt(peakStick):F3} " +
                         $"targetStartDeg={Degrees(initialTarget)} targetEndDeg={Degrees(TargetBearing(pos))} " +
                         $"firstMoveDeg={Degrees(initialHeading)} netMoveDeg={Degrees(Bearing(motionOrigin, pos))} " +
-                        $"endFacingDeg={Degrees(facing)} moveVsTargetDeg={Degrees(initialHeading - initialTarget)}";
+                        $"endFacingDeg={Degrees(facing)} moveVsTargetDeg={Degrees(initialHeading - initialTarget)} ms:stickXY/moveDeg={MotionTrace()}";
                     if (now >= nextTrace)
                     {
                         nextTrace = now + 3000;
