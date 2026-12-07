@@ -268,6 +268,36 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     private string command = "none";
     private float distance;
     private long lastSample, nextTrace;
+    private int extraTraces;
+    private Vector3 motionOrigin;
+    private readonly (long Ms, Vector2 Stick, float? Heading)[] motionSamples = new (long, Vector2, float?)[24];
+    private int sampleCount;
+
+    private string MotionTrace()
+    {
+        var trace = new System.Text.StringBuilder();
+        for (var i = 0; i < sampleCount; i++)
+        {
+            var sample = motionSamples[i];
+            if (i != 0) trace.Append('|');
+            trace.Append($"{sample.Ms}:{sample.Stick.X:F0},{sample.Stick.Y:F0}/{Degrees(sample.Heading)}");
+        }
+        return trace.ToString();
+    }
+    private float? initialHeading, initialTarget;
+
+    private static float? Bearing(Vector3 from, Vector3 to)
+    {
+        var x = to.X - from.X;
+        var z = to.Z - from.Z;
+        return x * x + z * z < 0.000001f ? null : MathF.Atan2(x, z);
+    }
+
+    private static float? TargetBearing(Vector3 from) =>
+        Plugin.TargetManager.Target is { } target && target.IsValid() ? Bearing(from, target.Position) : null;
+
+    private static string Degrees(float? angle) =>
+        angle is float value ? (MathF.IEEERemainder(value, MathF.Tau) * 180f / MathF.PI).ToString("F1") : "-";
     private Vector2 startStick, beforeStick;
 
     private static string Probe(string ipc)
@@ -326,9 +356,13 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
             var turn = MathF.IEEERemainder(facing - previousFacing, MathF.Tau);
             if (delta > 0.001f || MathF.Abs(turn) >= 0.001f)
             {
-                if (motionStart == 0 && now - stillSince >= 500)
+                if (motionStart == 0 && now - stillSince >= 120)
                 {
                     motionStart = now;
+                    motionOrigin = prev;
+                    sampleCount = 0;
+                    initialTarget = TargetBearing(prev);
+                    initialHeading = null;
                     distance = 0;
                     beforeStick = previousStick;
                     startStick = stick;
@@ -340,19 +374,37 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
                     var angle = MathF.IEEERemainder(facing - startFacing, MathF.Tau);
                     if (MathF.Abs(angle) > MathF.Abs(peakTurn)) peakTurn = angle;
                     peakStick = MathF.Max(peakStick, stick.LengthSquared());
+                    var heading = Bearing(prev, pos);
+                    if (delta > 0.001f) initialHeading ??= heading;
+                    if (sampleCount < motionSamples.Length)
+                        motionSamples[sampleCount++] = (now - motionStart, stick, heading);
                     distance += delta;
                 }
                 lastMotion = stillSince = now;
             }
-            else if (motionStart != 0 && now - lastMotion >= 200)
+            else if (motionStart != 0 && now - lastMotion >= 100)
             {
-                if (lastMotion - motionStart <= 700 && now >= nextTrace && (distance > 0.001f || MathF.Abs(peakTurn) >= MathF.PI / 180f))
+                if (lastMotion - motionStart <= 700 && (now >= nextTrace || extraTraces < 2) && (distance > 0.001f || MathF.Abs(peakTurn) >= MathF.PI / 180f))
                 {
-                    nextTrace = now + 3000;
                     var kind = distance <= 0.001f ? "turn" : "burst";
-                    TraceSnapshot($"{kind} spanMs={lastMotion - motionStart} distance={distance:F3} " +
+                    var summary = $"{kind} spanMs={lastMotion - motionStart} distance={distance:F3} " +
                         $"fromDeg={startFacing * 180f / MathF.PI:F1} peakTurnDeg={peakTurn * 180f / MathF.PI:F1} " +
-                        $"before={beforeStick} start={startStick} peakStick={MathF.Sqrt(peakStick):F3}");
+                        $"before={beforeStick} start={startStick} peakStick={MathF.Sqrt(peakStick):F3} " +
+                        $"targetStartDeg={Degrees(initialTarget)} targetEndDeg={Degrees(TargetBearing(pos))} " +
+                        $"firstMoveDeg={Degrees(initialHeading)} netMoveDeg={Degrees(Bearing(motionOrigin, pos))} " +
+                        $"endFacingDeg={Degrees(facing)} moveVsTargetDeg={Degrees(initialHeading - initialTarget)} ms:stickXY/moveDeg={MotionTrace()}";
+                    if (now >= nextTrace)
+                    {
+                        nextTrace = now + 3000;
+                        extraTraces = 0;
+                        TraceSnapshot(summary);
+                    }
+                    else
+                    {
+                        // Keep consecutive short steps without repeating external IPC probes.
+                        extraTraces++;
+                        Plugin.Log.Information($"[AM-Drift] followup {summary}");
+                    }
                 }
                 motionStart = 0;
             }
