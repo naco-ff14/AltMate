@@ -8,7 +8,7 @@
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "Punchline": "Multi-character linking, housing, animation, and gil tools",
-    "Changelog": "v1.62.72: Disable the follow movement hook when linking stops and require an active link for follow tests.",
+    "Changelog": "v1.62.72: Add monthly and lifetime submarine item totals, guard against delayed movement after stopping a cycle, and add optional AM-Drift diagnostics.",
     "LastUpdate": 1796571414,
     "RepoUrl": "https://github.com/naco-ff14/AltMate",
     "IconUrl": "https://raw.githubusercontent.com/naco-ff14/AltMate/main/images/icon.png",
