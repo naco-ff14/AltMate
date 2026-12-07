@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.IO;
 using System.Numerics;
+using System.Threading.Tasks;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Enums;
 using Dalamud.Game.ClientState.Objects.Types;
@@ -32,6 +33,9 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     private int houseDoorAttempts;
     private bool requested;
     private bool moving;
+    private Task<List<Vector3>>? approachPath;
+    private Vector3 approachTarget;
+    private uint approachZone;
     private bool panelSeen;
     private bool voyageWorkSeen;
     private long panelOpenedAt;
@@ -174,12 +178,17 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
 
     internal void Stop(string reason = "周回を停止しました。")
     {
+        StopMovement();
         if (Running && (rewards.Count > 0 || sold.Count > 0))
             SaveReport("途中停止");
+        if (Running)
+        {
+            cycleEnd = Environment.TickCount64;
+            if (TraceMovement) Plugin.Log.Information($"[AM-Drift] cycle-end stage={stage}");
+        }
         Running = false;
         SaleOnly = false;
         queue.Clear();
-        StopMovement();
         RestoreRetainerAutomation();
         accountLease?.Dispose();
         accountLease = null;
@@ -230,6 +239,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     {
         StopMovement();
         stage = value;
+        if (TraceMovement) Plugin.Log.Information($"[AM-Drift] stage={stage}");
         deadline = Environment.TickCount64 + timeoutSeconds * 1000L;
         requested = false;
         interactionTarget = 0;
@@ -248,10 +258,106 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         }}";
     }
 
+    internal bool TraceMovement;
+    private Vector3? tracePosition;
+    private Vector2 previousStick;
+    private uint traceZone;
+    private long stillSince, lastMotion, motionStart, lastCommand, cycleEnd;
+    private string command = "none";
+    private float distance;
+    private long lastSample, nextTrace;
+    private Vector2 startStick, beforeStick;
+
+    private static string Probe(string ipc)
+    {
+        try { return Call(ipc) ? "1" : "0"; }
+        catch { return "?"; }
+    }
+
+    private void TraceCommand(string action)
+    {
+        command = action;
+        lastCommand = Environment.TickCount64;
+        if (TraceMovement) Plugin.Log.Information($"[AM-Drift] stage={stage} action={action}");
+    }
+
+    internal void TraceSnapshot(string reason)
+    {
+        var now = Environment.TickCount64;
+        string Age(long tick) => tick == 0 ? "-" : (now - tick).ToString();
+        Plugin.Log.Information($"[AM-Drift] {reason} zone={Plugin.ClientState.TerritoryType} " +
+            $"cycle={(Running ? stage.ToString() : "idle")} endAgoMs={Age(cycleEnd)} link={plugin.Configuration.LinkEnabled} " +
+            $"last={command} agoMs={Age(lastCommand)} smoothWriteAgoMs={Age(SmoothFollowController.LastWriteTick)} " +
+            $"stickPrev={previousStick} stick={Plugin.Gamepad.LeftStick} ownMove={moving} pending={approachPath != null} " +
+            $"nav={Probe("vnavmesh.Path.IsRunning")} simple={Probe("vnavmesh.SimpleMove.PathfindInProgress")} " +
+            $"li={Probe("Lifestream.IsBusy")} ar={Probe(Ar + "IsBusy")}");
+    }
+
+    private void ObserveMovement(long now)
+    {
+        if (now - lastSample < 33) return;
+        var gap = now - lastSample;
+        lastSample = now;
+        if (!Plugin.ClientState.IsLoggedIn || Plugin.Condition[ConditionFlag.BetweenAreas] ||
+            Plugin.Condition[ConditionFlag.BetweenAreas51] || Plugin.ObjectTable.LocalPlayer is not { } player)
+        {
+            tracePosition = null;
+            return;
+        }
+        var stick = Plugin.Gamepad.LeftStick;
+        var pos = player.Position;
+        var zone = Plugin.ClientState.TerritoryType;
+        if (tracePosition is not { } prev || zone != traceZone || gap > 500)
+        {
+            traceZone = zone;
+            stillSince = now;
+            motionStart = 0;
+        }
+        else
+        {
+            var delta = new Vector2(pos.X - prev.X, pos.Z - prev.Z).Length();
+            if (delta > 0.001f)
+            {
+                if (motionStart == 0 && now - stillSince >= 500)
+                {
+                    motionStart = now;
+                    distance = 0;
+                    beforeStick = previousStick;
+                    startStick = stick;
+                }
+                distance += delta;
+                lastMotion = stillSince = now;
+            }
+            else if (motionStart != 0 && now - lastMotion >= 200)
+            {
+                if (lastMotion - motionStart <= 700 && now >= nextTrace)
+                {
+                    nextTrace = now + 3000;
+                    TraceSnapshot($"burst spanMs={lastMotion - motionStart} distance={distance:F3} before={beforeStick} start={startStick}");
+                }
+                motionStart = 0;
+            }
+        }
+        previousStick = stick;
+        tracePosition = pos;
+    }
+
     private void Update(IFramework _)
     {
         var now = Environment.TickCount64;
+        if (TraceMovement)
+        {
+            try { ObserveMovement(now); }
+            catch (Exception ex)
+            {
+                TraceMovement = false;
+                Plugin.Log.Warning(ex, "[AM-Drift] sampling stopped");
+            }
+        }
         if (!Running) return;
+        if ((moving || approachPath != null) && (!IsReady || Plugin.PlayerState.ContentId != current.Id ||
+            Plugin.ClientState.TerritoryType != approachZone))
+            StopMovement();
         if (stage == Stage.Voyages && IsReady && Plugin.PlayerState.ContentId == current.Id)
         {
             try { CaptureResult(); }
@@ -397,6 +503,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         }
         if (!Plugin.CommandManager.ProcessCommand("/li ws"))
             throw new InvalidOperationException("LifestreamでFC地下工房への移動を開始できません。");
+        TraceCommand("li-ws");
         housingTeleportRequested = true;
     }
 
@@ -432,6 +539,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         if (!workshopMovementRequested && Call("Lifestream.CanMoveToWorkshop"))
         {
             Plugin.PluginInterface.GetIpcSubscriber<object>("Lifestream.MoveToWorkshop").InvokeAction();
+            TraceCommand("li-workshop");
             workshopMovementRequested = true;
             return;
         }
@@ -588,12 +696,37 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     private void Approach(Vector3 position)
     {
         var now = Environment.TickCount64;
-        if (now < nextApproachAt ||
-            Call("vnavmesh.Path.IsRunning") || Call("vnavmesh.SimpleMove.PathfindInProgress") ||
-            !Call("vnavmesh.Nav.IsReady")) return;
-        nextApproachAt = now + 1500;
-        moving = Plugin.PluginInterface.GetIpcSubscriber<Vector3, bool, float, bool>(
-            "vnavmesh.SimpleMove.PathfindAndMoveCloseTo").InvokeFunc(position, false, 2f);
+        if ((moving || approachPath != null) && Vector3.DistanceSquared(approachTarget, position) > 0.25f)
+            StopMovement();
+        if (Call("vnavmesh.Path.IsRunning")) return;
+        moving = false;
+        if (Call("vnavmesh.SimpleMove.PathfindInProgress") || !Call("vnavmesh.Nav.IsReady"))
+        {
+            approachPath = null;
+            return;
+        }
+
+        // SimpleMove can start walking after Path.Stop. Only consume a route on an active approach tick.
+        if (approachPath == null)
+        {
+            if (now < nextApproachAt) return;
+            nextApproachAt = now + 1500;
+            approachTarget = position;
+            approachZone = Plugin.ClientState.TerritoryType;
+            approachPath = Plugin.PluginInterface
+                .GetIpcSubscriber<Vector3, Vector3, bool, float, Task<List<Vector3>>>("vnavmesh.Nav.PathfindWithTolerance")
+                .InvokeFunc(Plugin.ObjectTable.LocalPlayer!.Position, position, false, 2f);
+            _ = approachPath.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+            return;
+        }
+        if (!approachPath.IsCompleted) return;
+        var path = approachPath;
+        approachPath = null;
+        if (!path.IsCompletedSuccessfully || path.Result.Count == 0) return;
+        Plugin.PluginInterface.GetIpcSubscriber<List<Vector3>, bool, object>("vnavmesh.Path.MoveTo")
+            .InvokeAction(path.Result, false);
+        moving = true;
+        TraceCommand("nav-move");
     }
 
     private bool ApproachAndInteract(IGameObject target, float interactionRange = 3f, bool checkLineOfSight = true)
@@ -614,9 +747,14 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
 
     private void StopMovement()
     {
+        approachPath = null;
         if (!moving) return;
         moving = false;
-        try { Plugin.PluginInterface.GetIpcSubscriber<object>("vnavmesh.Path.Stop").InvokeAction(); }
+        try
+        {
+            Plugin.PluginInterface.GetIpcSubscriber<object>("vnavmesh.Path.Stop").InvokeAction();
+            TraceCommand("nav-stop");
+        }
         catch (Exception ex) { Plugin.Log.Verbose(ex, "潜水艦の移動を停止できませんでした。"); }
     }
 

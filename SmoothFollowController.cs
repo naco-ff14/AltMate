@@ -12,6 +12,7 @@ namespace AltMate;
 internal sealed unsafe class SmoothFollowController : IDisposable
 {
     private Vector3? desiredDirection;
+    internal static long LastWriteTick { get; private set; }
     private float desiredStrength = 1f;
     private long desiredUntilTick;
     private long nextDiagnosticTick;
@@ -89,6 +90,7 @@ internal sealed unsafe class SmoothFollowController : IDisposable
         var worldAngle = MathF.Atan2(horizontal.X, horizontal.Y);
         var forwardAngle = GetForwardAngle();
         var relativeAngle = worldAngle - forwardAngle;
+        LastWriteTick = Environment.TickCount64;
         *sumLeft = MathF.Sin(relativeAngle) * desiredStrength;
         *sumForward = MathF.Cos(relativeAngle) * desiredStrength;
     }

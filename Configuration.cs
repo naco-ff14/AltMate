@@ -286,6 +286,7 @@ public sealed class SubmarineTreasureVoyageRecord
     public uint DepartedAtUnix { get; set; }
     public uint ReturnedAtUnix { get; set; }
     public ulong TreasureGil { get; set; }
+    public Dictionary<uint, uint>? OtherItems { get; set; }
     public Dictionary<uint, uint> TreasureItems { get; set; } = new();
 }
 
