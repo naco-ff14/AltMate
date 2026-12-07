@@ -265,7 +265,8 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     private long stillSince, lastMotion, motionStart, lastCommand, cycleEnd;
     private string command = "none";
     private float distance;
-    private long lastSample;
+    private long lastSample, nextTrace;
+    private Vector2 startStick, beforeStick;
 
     private static string Probe(string ipc)
     {
@@ -294,15 +295,19 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
 
     private void ObserveMovement(long now)
     {
-        if (!Plugin.ClientState.IsLoggedIn || Plugin.Condition.Any(ConditionFlag.BetweenAreas, ConditionFlag.BetweenAreas51) ||
-            Plugin.ObjectTable.LocalPlayer is not { } player)
+        if (now - lastSample < 33) return;
+        var gap = now - lastSample;
+        lastSample = now;
+        if (!Plugin.ClientState.IsLoggedIn || Plugin.Condition[ConditionFlag.BetweenAreas] ||
+            Plugin.Condition[ConditionFlag.BetweenAreas51] || Plugin.ObjectTable.LocalPlayer is not { } player)
         {
             tracePosition = null;
             return;
         }
+        var stick = Plugin.Gamepad.LeftStick;
         var pos = player.Position;
         var zone = Plugin.ClientState.TerritoryType;
-        if (tracePosition is not { } prev || zone != traceZone || now - lastSample > 500)
+        if (tracePosition is not { } prev || zone != traceZone || gap > 500)
         {
             traceZone = zone;
             stillSince = now;
@@ -317,20 +322,24 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
                 {
                     motionStart = now;
                     distance = 0;
-                    TraceSnapshot($"start delta={delta:F3}");
+                    beforeStick = previousStick;
+                    startStick = stick;
                 }
                 distance += delta;
                 lastMotion = stillSince = now;
             }
             else if (motionStart != 0 && now - lastMotion >= 200)
             {
-                TraceSnapshot($"stop durationMs={lastMotion - motionStart} distance={distance:F3}");
+                if (lastMotion - motionStart <= 700 && now >= nextTrace)
+                {
+                    nextTrace = now + 3000;
+                    TraceSnapshot($"burst spanMs={lastMotion - motionStart} distance={distance:F3} before={beforeStick} start={startStick}");
+                }
                 motionStart = 0;
             }
         }
-        previousStick = Plugin.Gamepad.LeftStick;
+        previousStick = stick;
         tracePosition = pos;
-        lastSample = now;
     }
 
     private void Update(IFramework _)
