@@ -38,6 +38,12 @@ public sealed partial class MainWindow
 
         if (cycle.Running)
         {
+            if (cycle.PausedForSupplies)
+            {
+                if (ImGui.Button(Loc.L("補充後に再開", "Resume after restocking")))
+                    Plugin.Framework.RunOnFrameworkThread(cycle.ResumeAfterRestock);
+                ImGui.SameLine();
+            }
             if (ImGui.Button(cycle.SaleOnly ? Loc.L("売却停止", "Stop sale") : Loc.L("周回停止", "Stop cycle")))
                 Plugin.Framework.RunOnFrameworkThread(() => cycle.Stop(cycle.SaleOnly ? "売却を停止しました。" : "周回を停止しました。"));
         }
@@ -69,6 +75,10 @@ public sealed partial class MainWindow
             }
         }
         if (cycle.Status.Length > 0) ImGui.TextWrapped(cycle.Status);
+        if (cycle.AfterDispatchSupplyStatus is { } suppliesStatus) ImGui.TextWrapped(suppliesStatus);
+        ImGui.TextWrapped(Loc.L(
+            "青燐水バレル・魔導機械修理材は、各キャラの所持品でどちらかが100個未満なら一時停止します。",
+            "The cycle pauses if either Ceruleum Tanks or Magitek Repair Materials falls below 100 in the current character's bags."));
         ImGui.TextWrapped(Loc.L("帰還済みの潜水艦がいるキャラだけ処理します。未帰還や時刻未記録のキャラはスキップします。",
             "Only characters with returned submarines are processed. Characters without a returned voyage or recorded return times are skipped."));
         ImGui.TextWrapped(Loc.L(
