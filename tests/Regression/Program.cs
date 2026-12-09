@@ -168,7 +168,30 @@ try
     Require(first.TrySaveMerged(a, true, out revision), "save with local web sync opt-in");
     Require(second.ReloadIfNewer(b, revision, out _), "reload after local web sync opt-in");
     Require(a.WebSyncEnabled && !b.WebSyncEnabled, "web upload consent must not enable another installation");
-    Console.WriteLine("PASS: settings merge, lock contention/retry, quantities, unchanged polling, external reload, confirmed zero FC balance.");
+    var countedUtc = new DateTimeOffset(2026, 12, 9, 3, 0, 0, TimeSpan.Zero);
+    Require(a.SubmarineCycleSupplySnapshots.Count == 0, "legacy shared settings have no inferred supply snapshots");
+    a.SubmarineCycleSupplySnapshots[101] = new(100, 125, countedUtc);
+    Require(first.TrySaveMerged(a, false, out _), "save first character supply counts without setting changes");
+    b.SubmarineCycleSupplySnapshots[202] = new(0, 99, countedUtc);
+    Require(second.TrySaveMerged(b, false, out revision), "stale client's independent character supply count");
+    Require(b.SubmarineCycleSupplySnapshots[101].Fuel == 100 && b.SubmarineCycleSupplySnapshots[202].Fuel == 0,
+        "supply rows merge by character, preserving a recorded zero");
+    Require(first.ReloadIfNewer(a, revision, out _), "load both character observations");
+    a.SubmarineCycleSupplySnapshots[101] = new(94, 124, countedUtc.AddMinutes(1));
+    Require(first.TrySaveMerged(a, false, out _), "save newer character supply count");
+    Require(second.TrySaveMerged(b, false, out revision) && b.SubmarineCycleSupplySnapshots[101].Fuel == 94,
+        "stale local count cannot overwrite a newer post-dispatch snapshot");
+    using (var reopened = new SharedConfigurationStore(directory, mutexName))
+    {
+        var restored = new Configuration();
+        reopened.LoadInto(restored);
+        Require(restored.SubmarineCycleSupplySnapshots[101] == new SubmarineSupplySnapshot(94, 124, countedUtc.AddMinutes(1)) &&
+                restored.SubmarineCycleSupplySnapshots[202] == new SubmarineSupplySnapshot(0, 99, countedUtc),
+            "recorded counts and UTC timestamp survive reopening");
+        Require(!restored.SubmarineCycleSupplySnapshots.ContainsKey(303), "missing character remains unrecorded");
+    }
+
+    Console.WriteLine("PASS: settings merge, lock contention/retry, quantities, unchanged polling, external reload, confirmed zero FC balance and per-character submarine supply snapshots.");
 }
 finally
 {

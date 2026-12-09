@@ -193,6 +193,14 @@ internal sealed class SharedConfigurationStore : IDisposable
     private static void MergeInto(Configuration target, Configuration? incoming, bool preferIncomingSettings)
     {
         if (incoming is null) return;
+        target.SubmarineCycleSupplySnapshots ??= new();
+        if (incoming.SubmarineCycleSupplySnapshots is { } supplies)
+        {
+            foreach (var (characterId, stock) in supplies)
+                if (!target.SubmarineCycleSupplySnapshots.TryGetValue(characterId, out var previous) ||
+                    stock.ObservedAtUtc > previous.ObservedAtUtc)
+                    target.SubmarineCycleSupplySnapshots[characterId] = stock;
+        }
         var incomingCycleIsNewer = incoming.OpenPlotsCycleStartsAtUtc is { } incomingCycle &&
             (target.OpenPlotsCycleStartsAtUtc is null || incomingCycle > target.OpenPlotsCycleStartsAtUtc.Value);
         if (incomingCycleIsNewer)

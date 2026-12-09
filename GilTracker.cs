@@ -14,6 +14,10 @@ namespace AltMate;
 
 public sealed unsafe class GilTracker : IDisposable
 {
+    internal const uint FirstSubmarineTreasureId = 22500;
+    internal const uint LastSubmarineTreasureId = 22507;
+    internal static bool IsSubmarineTreasure(uint itemId) => itemId is >= FirstSubmarineTreasureId and <= LastSubmarineTreasureId;
+
     private readonly Plugin plugin;
     private DateTime lastCheckUtc;
     private uint resultOpenedAt;
@@ -544,7 +548,7 @@ public sealed unsafe class GilTracker : IDisposable
         void AddDrop(uint itemId, ushort count)
         {
             if (itemId == 0 || count == 0) return;
-            var counts = itemId is >= 22500 and <= 22507 ? itemCounts : otherItems;
+            var counts = IsSubmarineTreasure(itemId) ? itemCounts : otherItems;
             counts[itemId] = counts.GetValueOrDefault(itemId) + count;
         }
     }
