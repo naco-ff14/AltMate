@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Numerics;
 using Dalamud.Bindings.ImGui;
 
 namespace AltMate;
@@ -16,14 +17,6 @@ public sealed partial class MainWindow
     private void DrawSubmarineCycle()
     {
         var cycle = plugin.SubmarineCycle;
-        if (ImGui.Checkbox(Loc.L("短い移動・旋回の調査ログ（周回終了後も継続）", "Trace brief movement and turns after cycle"), ref cycle.TraceMovement))
-            Plugin.Log.Information($"[AM-Drift] enabled={cycle.TraceMovement}");
-        if (cycle.TraceMovement)
-        {
-            ImGui.SameLine();
-            if (ImGui.Button(Loc.L("今の状態を記録", "Log current state")))
-                cycle.TraceSnapshot("manual");
-        }
         var config = plugin.Configuration;
         var currentId = Plugin.PlayerState.IsLoaded ? Plugin.PlayerState.ContentId : 0;
         var now = Environment.TickCount64;
@@ -75,36 +68,125 @@ public sealed partial class MainWindow
             }
         }
         if (cycle.Status.Length > 0) ImGui.TextWrapped(cycle.Status);
-        if (cycle.AfterDispatchSupplyStatus is { } suppliesStatus) ImGui.TextWrapped(suppliesStatus);
         ImGui.TextWrapped(Loc.L(
             "青燐水バレル・魔導機械修理材は、各キャラの所持品でどちらかが100個未満なら一時停止します。",
             "The cycle pauses if either Ceruleum Tanks or Magitek Repair Materials falls below 100 in the current character's bags."));
-        ImGui.TextWrapped(Loc.L("帰還済みの潜水艦がいるキャラだけ処理します。未帰還や時刻未記録のキャラはスキップします。",
-            "Only characters with returned submarines are processed. Characters without a returned voyage or recorded return times are skipped."));
-        ImGui.TextWrapped(Loc.L(
-            "AutoRetainerで潜水艦の自動再出航をオン、マルチモードと航海後の自動売却・破棄をオフにしてください。FC宅への遠距離移動にはLifestreamのFC宅登録を使用します。",
-            "Enable submarine auto-resend in AutoRetainer and turn off Multi Mode and automatic selling/discarding after voyages. Remote FC travel uses the Lifestream estate registration."));
-        ImGui.BeginDisabled(cycle.Running);
+        ImGui.Spacing();
+        DrawSubmarineCycleRoster(characters, selection, cycle.Running);
+
+        ImGui.Spacing();
+        var saleTitle = Loc.L($"売却アイテム設定（{config.SubmarineCycleSellItems.Count}種）",
+            $"Sale items ({config.SubmarineCycleSellItems.Count})");
+        if (ImGui.CollapsingHeader($"{saleTitle}###subcycle-sell-items"))
+        {
+            ImGui.BeginDisabled(cycle.Running);
+            DrawSubmarineSaleItems();
+            ImGui.EndDisabled();
+        }
+
+        var report = cycle.Running ? cycle.History : config.SubmarineCycleLastReport;
+        if (report.Count > 0 && ImGui.CollapsingHeader(cycle.Running
+            ? Loc.L("今回の実行結果###subcycle-report", "Current run details###subcycle-report")
+            : Loc.L("前回の実行結果###subcycle-report", "Previous run details###subcycle-report")))
+        {
+            foreach (var entry in report)
+                ImGui.TextWrapped(entry);
+        }
+
+        if (ImGui.CollapsingHeader(Loc.L("利用条件・調査ログ", "Requirements and diagnostics")))
+        {
+            ImGui.TextWrapped(Loc.L("帰還済みの潜水艦がいるキャラだけ処理します。未帰還や時刻未記録のキャラはスキップします。",
+                "Only characters with returned submarines are processed. Characters without a returned voyage or recorded return times are skipped."));
+            ImGui.TextWrapped(Loc.L(
+                "AutoRetainerで潜水艦の自動再出航をオン、マルチモードと航海後の自動売却・破棄をオフにしてください。FC宅への遠距離移動にはLifestreamのFC宅登録を使用します。",
+                "Enable submarine auto-resend in AutoRetainer and turn off Multi Mode and automatic selling/discarding after voyages. Remote FC travel uses the Lifestream estate registration."));
+            if (ImGui.Checkbox(Loc.L("短い移動・旋回の調査ログ（周回終了後も継続）", "Trace brief movement and turns after cycle"), ref cycle.TraceMovement))
+                Plugin.Log.Information($"[AM-Drift] enabled={cycle.TraceMovement}");
+            if (cycle.TraceMovement)
+            {
+                ImGui.SameLine();
+                if (ImGui.Button(Loc.L("今の状態を記録", "Log current state")))
+                    cycle.TraceSnapshot("manual");
+            }
+        }
+    }
+
+    private void DrawSubmarineCycleRoster(SubmarineCycle.Character[] characters, ulong[] selection, bool running)
+    {
+        ImGui.TextUnformatted(Loc.L($"周回対象（{selection.Length}人）", $"Cycle roster ({selection.Length})"));
+        ImGui.TextDisabled(Loc.L("前回の出航直後の所持数を表示しています。補充後の現在数とは異なる場合があります。",
+            "Bag counts from the last dispatch. They may differ from current counts after restocking."));
         if (submarineRosterError.Length > 0)
             ImGui.TextWrapped(submarineRosterError);
         else if (characters.Length == 0)
             ImGui.TextDisabled(Loc.L("AutoRetainerで確認済みの同一アカウントのキャラがいません。",
                 "No characters on this service account have been confirmed in AutoRetainer."));
-        foreach (var character in characters)
-        {
-            var id = character.Id;
-            var order = Array.IndexOf(selection, id);
-            var selected = order >= 0;
-            var label = selected ? $"{order + 1}. {character.Name}" : character.Name;
-            if (ImGui.Checkbox($"{label}##subcycle-{id}", ref selected))
-            {
-                if (selected) config.SubmarineCycleCharacters.Add(id);
-                else config.SubmarineCycleCharacters.Remove(id);
-                plugin.SaveSharedSettings();
-            }
-        }
+        else if (selection.Length == 0)
+            ImGui.TextDisabled(Loc.L("下の「未設定キャラ」から選んでください。", "Choose a character under Unselected characters."));
 
-        ImGui.Spacing();
+        var chosen = characters.Where(c => selection.Contains(c.Id))
+            .OrderBy(c => Array.IndexOf(selection, c.Id)).ToArray();
+        DrawSubmarineCycleRosterTable("subcycle-selected", chosen, selectedGroup: true, running);
+
+        var unselected = characters.Where(c => !selection.Contains(c.Id)).ToArray();
+        if (unselected.Length > 0 && ImGui.CollapsingHeader(Loc.L(
+            $"未設定キャラ（{unselected.Length}人）###subcycle-roster-unselected",
+            $"Unselected characters ({unselected.Length})###subcycle-roster-unselected")))
+            DrawSubmarineCycleRosterTable("subcycle-unselected", unselected, selectedGroup: false, running);
+    }
+
+    private void DrawSubmarineCycleRosterTable(string tableId, SubmarineCycle.Character[] characters,
+        bool selectedGroup, bool running)
+    {
+        if (characters.Length == 0 || !ImGui.BeginTable(tableId, 4,
+            ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingStretchProp)) return;
+        ImGui.TableSetupColumn(Loc.L("キャラ", "Character"), ImGuiTableColumnFlags.WidthStretch, 2.1f);
+        ImGui.TableSetupColumn(Loc.L("バレル", "Fuel"), ImGuiTableColumnFlags.WidthStretch, 0.66f);
+        ImGui.TableSetupColumn(Loc.L("修理材", "Repair"), ImGuiTableColumnFlags.WidthStretch, 0.66f);
+        ImGui.TableSetupColumn(Loc.L("記録日時", "Recorded"), ImGuiTableColumnFlags.WidthStretch, 1f);
+        ImGui.TableHeadersRow();
+        var config = plugin.Configuration;
+        for (var i = 0; i < characters.Length; i++)
+        {
+            var character = characters[i];
+            var id = character.Id;
+            var selected = selectedGroup;
+            var label = selectedGroup ? $"{i + 1}. {character.Name}" : character.Name;
+            ImGui.TableNextRow();
+            if (ImGui.TableSetColumnIndex(0))
+            {
+                ImGui.BeginDisabled(running);
+                if (ImGui.Checkbox($"{label}##subcycle-{id}", ref selected))
+                {
+                    if (selected) config.SubmarineCycleCharacters.Add(id);
+                    else config.SubmarineCycleCharacters.Remove(id);
+                    plugin.SaveSharedSettings();
+                }
+                ImGui.EndDisabled();
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip(character.Name);
+            }
+
+            var hasStock = config.SubmarineCycleSupplySnapshots.TryGetValue(id, out var stock);
+            if (ImGui.TableSetColumnIndex(1)) DrawSubmarineStockCount(hasStock ? stock.Fuel : null);
+            if (ImGui.TableSetColumnIndex(2)) DrawSubmarineStockCount(hasStock ? stock.Repair : null);
+            if (ImGui.TableSetColumnIndex(3))
+                ImGui.TextDisabled(hasStock ? stock.ObservedAtUtc.ToLocalTime().ToString("MM/dd HH:mm")
+                    : Loc.L("未記録", "No record"));
+        }
+        ImGui.EndTable();
+    }
+
+    private static void DrawSubmarineStockCount(int? quantity)
+    {
+        if (quantity is not { } count) ImGui.TextDisabled("—");
+        else if (count < SubmarineSupplyCounts.Minimum)
+            ImGui.TextColored(new Vector4(1f, 0.46f, 0.42f, 1f), count.ToString("N0"));
+        else ImGui.TextUnformatted(count.ToString("N0"));
+    }
+
+    private void DrawSubmarineSaleItems()
+    {
+        var config = plugin.Configuration;
         ImGui.SetNextItemWidth(280);
         var itemSheet = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>();
         if (ImGui.InputTextWithHint("##subcycle-sale-name", Loc.L("アイテム名で検索", "Search by item name"),
@@ -147,8 +229,5 @@ public sealed partial class MainWindow
         }
         ImGui.TextWrapped(Loc.L("自動周回では、地下工房のリテイナーベルで今回の帰還で回収した数量だけ売却します。",
             "The automatic cycle sells only quantities recovered during that run through the workshop summoning bell."));
-        ImGui.EndDisabled();
-        foreach (var entry in cycle.Running ? cycle.History : config.SubmarineCycleLastReport)
-            ImGui.TextWrapped(entry);
     }
 }

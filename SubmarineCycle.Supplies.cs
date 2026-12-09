@@ -11,10 +11,6 @@ internal sealed unsafe partial class SubmarineCycle
     private readonly SubmarineSupplyGate supplyGate = new();
     private long supplyHoldRemaining;
     internal bool PausedForSupplies => supplyGate.Held.HasValue;
-    internal string? AfterDispatchSupplyStatus => Running && supplyGate.AfterDispatch is { } stock
-        ? Loc.L($"{current.Name} — 出航後の所持数：{FormatCycleSupplies(stock)}",
-            $"{current.Name} — Bag counts after dispatch: {FormatCycleSupplies(stock)}")
-        : null;
 
     private static SubmarineSupplyCounts? ReadCycleSupplies()
     {
@@ -47,7 +43,15 @@ internal sealed unsafe partial class SubmarineCycle
 
     private bool CheckCycleSupplies(bool afterVoyages = false)
     {
-        switch (supplyGate.Check(ReadCycleSupplies(), afterVoyages))
+        var wasRecorded = supplyGate.AfterDispatch.HasValue;
+        var decision = supplyGate.Check(ReadCycleSupplies(), afterVoyages);
+        if (!wasRecorded && supplyGate.AfterDispatch is { } observed)
+        {
+            plugin.Configuration.SubmarineCycleSupplySnapshots[current.Id] =
+                new SubmarineSupplySnapshot(observed.Fuel, observed.Repair, DateTimeOffset.UtcNow);
+            plugin.Configuration.Save();
+        }
+        switch (decision)
         {
             case SubmarineSupplyDecision.Ready:
                 return true;
