@@ -36,6 +36,16 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     private Task<List<Vector3>>? approachPath;
     private Vector3 approachTarget;
     private uint approachZone;
+    private Vector3 approachNavigationGoal;
+    private HouseDoorApproach? houseDoorApproach;
+
+    private sealed class HouseDoorApproach(Vector3 door, IReadOnlyList<Vector3> goals)
+    {
+        internal Vector3 Door { get; } = door;
+        internal IReadOnlyList<Vector3> Goals { get; } = goals;
+        internal int Next;
+        internal Vector3? WaitingAt;
+    }
     private bool panelSeen;
     private bool voyageWorkSeen;
     private long panelOpenedAt;
@@ -179,13 +189,14 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     internal void Stop(string reason = "周回を停止しました。")
     {
         StopMovement();
-        if (Running && (rewards.Count > 0 || sold.Count > 0))
+        if (Running && (rewards.Count > 0 || sold.Count > 0 || supplyGate.AfterDispatch.HasValue))
             SaveReport("途中停止");
         if (Running)
         {
             cycleEnd = Environment.TickCount64;
             if (TraceMovement) Plugin.Log.Information($"[AM-Drift] cycle-end stage={stage}");
         }
+        supplyGate.Clear();
         Running = false;
         SaleOnly = false;
         queue.Clear();
@@ -209,6 +220,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         voyageWorkSeen = false;
         workshopMovementRequested = false;
         housingTeleportRequested = false;
+        supplyGate.Clear();
         while (queue.TryDequeue(out current))
         {
             var data = ReadOffline(current.Id);
@@ -239,6 +251,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     {
         StopMovement();
         stage = value;
+        houseDoorApproach = null;
         if (TraceMovement) Plugin.Log.Information($"[AM-Drift] stage={stage}");
         deadline = Environment.TickCount64 + timeoutSeconds * 1000L;
         requested = false;
@@ -426,7 +439,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
                 Plugin.Log.Warning(ex, "[AM-Drift] sampling stopped");
             }
         }
-        if (!Running) return;
+        if (!Running || PausedForSupplies) return;
         if ((moving || approachPath != null) && (!IsReady || Plugin.PlayerState.ContentId != current.Id ||
             Plugin.ClientState.TerritoryType != approachZone))
             StopMovement();
@@ -448,7 +461,10 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
             if (stage == Stage.Login)
             {
                 if (Plugin.PlayerState.ContentId == current.Id && !Call(Ar + "IsBusy"))
-                    Enter(Stage.Housing, 180);
+                {
+                    if (!Occupied && !Plugin.Condition[ConditionFlag.OccupiedSummoningBell] && CheckCycleSupplies())
+                        Enter(Stage.Housing, 180);
+                }
                 else if (!requested && !Occupied && !Call(Ar + "IsBusy"))
                 {
                     // The IPC Relog entry point only accepts calls from the title screen.
@@ -548,7 +564,10 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
             if (entrance is not null)
             {
                 Status = $"{current.Name} — 玄関へ接近中（{Vector3.Distance(playerPosition, entrance.Position):0.0}m）";
-                requested = ApproachAndInteract(entrance, interactionRange: 4f, checkLineOfSight: false);
+                requested = ApproachAndInteract(entrance, interactionRange: SubmarineHouseApproach.InteractionRange,
+                    checkLineOfSight: false, houseDoor: true);
+                if (!requested && houseDoorApproach?.WaitingAt is not null)
+                    Status = $"{current.Name} — 玄関前に歩ける経路がありません。手動で玄関に近づくと再開します";
                 if (requested)
                 {
                     interactionTarget = entrance.EntityId;
@@ -639,6 +658,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
             throw new InvalidOperationException("AutoRetainerで有効な潜水艦がありません。");
         if (Vector3.DistanceSquared(Plugin.ObjectTable.LocalPlayer!.Position, panel.Position) <= 9f)
         {
+            if (!CheckCycleSupplies()) return;
             enabledSubmarines.UnionWith(data.EnabledSubs);
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             foreach (var vessel in data.OfflineSubmarineData)
@@ -703,6 +723,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
 
         if (panelIdleSince == 0) panelIdleSince = tick;
         if (tick - panelIdleSince < 900) return;
+        if (!CheckCycleSupplies(afterVoyages: true)) return;
 
         if (rewards.Keys.Any(item => sellItems.Contains(item.Id)))
             PrepareSale();
@@ -737,7 +758,10 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         var items = rewards.Select(x => $"{x.Key.DisplayName(itemSheet)}×{x.Value}");
         var saleSummary = sold.Count == 0 ? "" : $" / 売却 {sold.Values.Sum()}個";
         var skippedSummary = skippedSales.Count == 0 ? "" : $" / 所持数不一致で売却見送り {string.Join("、", skippedSales)}";
-        History.Add($"{current.Name}：{outcome}{saleSummary}{skippedSummary} / {(rewards.Count == 0 ? "回収品なし" : string.Join("、", items))}");
+        var suppliesSummary = !SaleOnly && supplyGate.AfterDispatch is { } stock
+            ? $" / {Loc.L("出航後の所持数", "Bag counts after dispatch")}: {FormatCycleSupplies(stock)}"
+            : "";
+        History.Add($"{current.Name}：{outcome}{saleSummary}{skippedSummary}{suppliesSummary} / {(rewards.Count == 0 ? "回収品なし" : string.Join("、", items))}");
         plugin.Configuration.SubmarineCycleLastReport = History.ToList();
         plugin.SaveSharedSettings();
     }
@@ -765,7 +789,34 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
             .OrderBy(DistanceSquared).FirstOrDefault();
     }
 
-    private void Approach(Vector3 position)
+    private Vector3? NextHouseApproachGoal(Vector3 player, Vector3 door)
+    {
+        if (houseDoorApproach is not { } plan || Vector3.DistanceSquared(plan.Door, door) > 0.25f ||
+            (plan.WaitingAt is { } wait && Vector3.DistanceSquared(player, wait) > 0.75f * 0.75f))
+        {
+            var nearest = Plugin.PluginInterface
+                .GetIpcSubscriber<Vector3, float, float, Vector3?>("vnavmesh.Query.Mesh.NearestPoint");
+            plan = houseDoorApproach = new HouseDoorApproach(door,
+                SubmarineHouseApproach.GetGoals(player, door, nearest.InvokeFunc));
+        }
+        while (plan.Next < plan.Goals.Count)
+        {
+            var goal = plan.Goals[plan.Next++];
+            if (Vector3.DistanceSquared(player, goal) > 0.75f * 0.75f)
+            {
+                TraceCommand("house-approach-ground");
+                return goal;
+            }
+        }
+        if (plan.WaitingAt is null)
+        {
+            plan.WaitingAt = player;
+            Plugin.Log.Information("[AM-Submarine] No reachable stand point at the confirmed FC house door.");
+        }
+        return null;
+    }
+
+    private void Approach(Vector3 position, bool houseDoor = false)
     {
         var now = Environment.TickCount64;
         if ((moving || approachPath != null) && Vector3.DistanceSquared(approachTarget, position) > 0.25f)
@@ -785,28 +836,34 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
             nextApproachAt = now + 1500;
             approachTarget = position;
             approachZone = Plugin.ClientState.TerritoryType;
+            var player = Plugin.ObjectTable.LocalPlayer!.Position;
+            var goal = houseDoor ? NextHouseApproachGoal(player, position) : position;
+            if (goal is null) return;
+            approachNavigationGoal = goal.Value;
             approachPath = Plugin.PluginInterface
                 .GetIpcSubscriber<Vector3, Vector3, bool, float, Task<List<Vector3>>>("vnavmesh.Nav.PathfindWithTolerance")
-                .InvokeFunc(Plugin.ObjectTable.LocalPlayer!.Position, position, false, 2f);
+                .InvokeFunc(player, goal.Value, false, houseDoor ? SubmarineHouseApproach.RouteTolerance : 2f);
             _ = approachPath.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
             return;
         }
         if (!approachPath.IsCompleted) return;
         var path = approachPath;
         approachPath = null;
-        if (!path.IsCompletedSuccessfully || path.Result.Count == 0) return;
+        if (!path.IsCompletedSuccessfully || path.Result.Count == 0 ||
+            (houseDoor && !SubmarineHouseApproach.AcceptRoute(path.Result, approachNavigationGoal, position))) return;
         Plugin.PluginInterface.GetIpcSubscriber<List<Vector3>, bool, object>("vnavmesh.Path.MoveTo")
             .InvokeAction(path.Result, false);
         moving = true;
         TraceCommand("nav-move");
     }
 
-    private bool ApproachAndInteract(IGameObject target, float interactionRange = 3f, bool checkLineOfSight = true)
+    private bool ApproachAndInteract(IGameObject target, float interactionRange = 3f, bool checkLineOfSight = true,
+        bool houseDoor = false)
     {
         if (Vector3.DistanceSquared(Plugin.ObjectTable.LocalPlayer!.Position, target.Position) >
             interactionRange * interactionRange)
         {
-            Approach(target.Position);
+            Approach(target.Position, houseDoor);
             return false;
         }
         StopMovement();
