@@ -337,6 +337,7 @@ internal sealed class SharedConfigurationStore : IDisposable
         target.AutoLimitBreakEnabled = incoming.AutoLimitBreakEnabled;
         target.LimitBreakCharacterId = incoming.LimitBreakCharacterId;
         target.AutoTankStanceEnabled = incoming.AutoTankStanceEnabled;
+        target.SageAutoKardiaOnTank = incoming.SageAutoKardiaOnTank;
         target.FollowerBmrAutoOnLinkStart = incoming.FollowerBmrAutoOnLinkStart;
         target.AutoBarrierLeaderEnabled = incoming.AutoBarrierLeaderEnabled;
         target.KeepCombatRangeEnabled = incoming.KeepCombatRangeEnabled;
@@ -403,6 +404,7 @@ internal sealed class SharedConfigurationStore : IDisposable
         if (current.AutoLimitBreakEnabled != baseline.AutoLimitBreakEnabled) target.AutoLimitBreakEnabled = current.AutoLimitBreakEnabled;
         if (current.LimitBreakCharacterId != baseline.LimitBreakCharacterId) target.LimitBreakCharacterId = current.LimitBreakCharacterId;
         if (current.AutoTankStanceEnabled != baseline.AutoTankStanceEnabled) target.AutoTankStanceEnabled = current.AutoTankStanceEnabled;
+        if (current.SageAutoKardiaOnTank != baseline.SageAutoKardiaOnTank) target.SageAutoKardiaOnTank = current.SageAutoKardiaOnTank;
         if (current.FollowerBmrAutoOnLinkStart != baseline.FollowerBmrAutoOnLinkStart) target.FollowerBmrAutoOnLinkStart = current.FollowerBmrAutoOnLinkStart;
         if (current.AutoBarrierLeaderEnabled != baseline.AutoBarrierLeaderEnabled) target.AutoBarrierLeaderEnabled = current.AutoBarrierLeaderEnabled;
         if (current.KeepCombatRangeEnabled != baseline.KeepCombatRangeEnabled) target.KeepCombatRangeEnabled = current.KeepCombatRangeEnabled;
