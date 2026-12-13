@@ -349,6 +349,8 @@ internal sealed class SharedConfigurationStore : IDisposable
         target.OccultAethernetSyncEnabled = incoming.OccultAethernetSyncEnabled;
         target.SyncReturnEnabled = incoming.SyncReturnEnabled;
         target.SyncDutyCommenceEnabled = incoming.SyncDutyCommenceEnabled;
+        target.LinkedRouletteId = incoming.LinkedRouletteId;
+        target.LinkedRouletteRuns = incoming.LinkedRouletteRuns;
         target.SyncTeleportInvitationEnabled = incoming.SyncTeleportInvitationEnabled;
         target.SyncRegularTeleportEnabled = incoming.SyncRegularTeleportEnabled;
         target.SyncCityAethernetEnabled = incoming.SyncCityAethernetEnabled;
@@ -416,6 +418,8 @@ internal sealed class SharedConfigurationStore : IDisposable
         if (current.OccultAethernetSyncEnabled != baseline.OccultAethernetSyncEnabled) target.OccultAethernetSyncEnabled = current.OccultAethernetSyncEnabled;
         if (current.SyncReturnEnabled != baseline.SyncReturnEnabled) target.SyncReturnEnabled = current.SyncReturnEnabled;
         if (current.SyncDutyCommenceEnabled != baseline.SyncDutyCommenceEnabled) target.SyncDutyCommenceEnabled = current.SyncDutyCommenceEnabled;
+        if (current.LinkedRouletteId != baseline.LinkedRouletteId) target.LinkedRouletteId = current.LinkedRouletteId;
+        if (current.LinkedRouletteRuns != baseline.LinkedRouletteRuns) target.LinkedRouletteRuns = current.LinkedRouletteRuns;
         if (current.SyncTeleportInvitationEnabled != baseline.SyncTeleportInvitationEnabled) target.SyncTeleportInvitationEnabled = current.SyncTeleportInvitationEnabled;
         if (current.SyncRegularTeleportEnabled != baseline.SyncRegularTeleportEnabled) target.SyncRegularTeleportEnabled = current.SyncRegularTeleportEnabled;
         if (current.SyncCityAethernetEnabled != baseline.SyncCityAethernetEnabled) target.SyncCityAethernetEnabled = current.SyncCityAethernetEnabled;
