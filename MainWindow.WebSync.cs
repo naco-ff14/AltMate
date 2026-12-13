@@ -16,6 +16,7 @@ public sealed partial class MainWindow
         ImGui.TextWrapped(Loc.L(
             "キャラクター・住宅・資産などの記録を、自分のWebダッシュボードに送信します。",
             "Upload character, housing and asset observations to your private dashboard."));
+        DrawSettingScope(SettingScope.LocalClient);
         var enabled = plugin.Configuration.WebSyncEnabled;
         ImGui.BeginDisabled(!plugin.WebSync.Status.Paired);
         if (ImGui.Checkbox(Loc.L("Web同期を有効にする（このクライアント）", "Enable web sync (this client)"), ref enabled))

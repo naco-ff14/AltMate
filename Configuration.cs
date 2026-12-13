@@ -130,47 +130,6 @@ public sealed class SavedCompanyCraftPlanEntry
     public int Quantity { get; set; } = 1;
 }
 
-[Serializable]
-public sealed class FollowOverrides
-{
-    public float? Distance { get; set; }
-    public float? MaxDistance { get; set; }
-    public bool? PreferBossMod { get; set; }
-    public bool? Recovery { get; set; }
-    public bool? MountFallback { get; set; }
-
-    public static string PairKey(ulong follower, ulong leader) => $"{follower}:{leader}";
-
-    public static FollowOverrides Resolve(Configuration config, ulong follower, ulong leader)
-    {
-        config.CharacterFollowOverrides.TryGetValue(follower, out var character);
-        config.PairFollowOverrides.TryGetValue(PairKey(follower, leader), out var pair);
-        var distanceProfile = pair?.Distance is not null ? pair : character;
-        var distance = distanceProfile?.Distance ?? config.FollowStartDistance;
-        var maxDistance = distanceProfile?.Distance is not null
-            ? distanceProfile.MaxDistance : config.FollowMaxDistance;
-        distance = float.IsFinite(distance) ? Math.Clamp(distance, 1f, 15f) : 5f;
-        return new FollowOverrides
-        {
-            Distance = distance,
-            MaxDistance = maxDistance is float max && float.IsFinite(max) ? Math.Clamp(max, distance, 15f) : distance,
-            PreferBossMod = pair?.PreferBossMod ?? character?.PreferBossMod ?? config.PreferBossModFollow,
-            Recovery = pair?.Recovery ?? character?.Recovery ?? config.VnavmeshStuckRecoveryEnabled,
-            MountFallback = pair?.MountFallback ?? character?.MountFallback ?? config.MountRouletteFallbackEnabled,
-        };
-    }
-
-    internal static (float DistanceFraction, float LateralOffset) SamplePosition(ulong follower, ulong leader)
-    {
-        // Keep the pseudo-random position stable for this pair across frames and clients.
-        var bits = unchecked(follower * 0x9E3779B97F4A7C15UL ^ leader);
-        bits = unchecked((bits ^ (bits >> 30)) * 0xBF58476D1CE4E5B9UL);
-        bits = unchecked((bits ^ (bits >> 27)) * 0x94D049BB133111EBUL);
-        bits ^= bits >> 31;
-        return ((bits >> 40) / 16777216f, ((bits & 0xFFFFFF) / 16777216f - 0.5f) * 0.8f);
-    }
-}
-
 public enum OwnedEstateKind
 {
     Personal,

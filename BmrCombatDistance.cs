@@ -8,22 +8,30 @@ internal readonly record struct BmrDistance(float Min, float Max)
         Min <= 25 && Max <= 30;
 }
 
+internal readonly record struct BmrDistanceProfile(string Role, float Distance);
+
 internal static class BmrCombatDistance
 {
-    internal static BmrDistance? ForJob(Configuration settings, uint id) => id switch
+    internal static BmrDistance? ForJob(Configuration settings, uint id)
     {
-        1 or 3 or 19 or 21 or 32 or 37 => Around(settings.BmrTankCombatDistance, 1.5f, 2.5f),
-        6 or 24 or 28 or 33 or 40 => Around(settings.BmrHealerCombatDistance, 6f, 18f),
-        2 or 4 or 20 or 22 or 29 or 30 or 34 or 39 or 41 => Around(settings.BmrMeleeCombatDistance, 2f, 2.5f),
-        5 or 7 or 23 or 25 or 26 or 27 or 31 or 35 or 36 or 38 or 42 => Around(settings.BmrRangedCombatDistance, 10f, 22f),
+        if (ProfileForJob(settings, id) is not { } profile)
+            return null;
+        var x = profile.Distance;
+        return new(MathF.Round(Math.Max(0, x - 0.5f), 1), MathF.Round(x + 0.5f, 1));
+    }
+
+    internal static BmrDistanceProfile? ProfileForJob(Configuration settings, uint id) => id switch
+    {
+        1 or 3 or 19 or 21 or 32 or 37 => Profile("Tank", settings.BmrTankCombatDistance, 1.5f, 2.5f),
+        6 or 24 or 28 or 33 or 40 => Profile("Healer", settings.BmrHealerCombatDistance, 6f, 18f),
+        2 or 4 or 20 or 22 or 29 or 30 or 34 or 39 or 41 => Profile("Melee", settings.BmrMeleeCombatDistance, 2f, 2.5f),
+        5 or 7 or 23 or 25 or 26 or 27 or 31 or 33 or 35 or 36 or 38 or 42 =>
+            Profile("Ranged", settings.BmrRangedCombatDistance, 10f, 22f),
         _ => null,
     };
 
-    private static BmrDistance Around(float configured, float fallback, float upper)
-    {
-        var x = float.IsFinite(configured) ? Math.Clamp(configured, 0.5f, upper) : fallback;
-        return new(MathF.Round(Math.Max(0, x - 0.5f), 1), MathF.Round(x + 0.5f, 1));
-    }
+    private static BmrDistanceProfile Profile(string role, float configured, float fallback, float upper) =>
+        new(role, float.IsFinite(configured) ? Math.Clamp(configured, 0.5f, upper) : fallback);
 }
 
 // Own only the two fields we changed. Release a field only while it still has our exact value.

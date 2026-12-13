@@ -114,6 +114,7 @@ public sealed partial class MainWindow : Window
 
     public override void Draw()
     {
+        using var diagnostic = AltMatePerf.Measure(AltMatePerfStage.WindowDraw);
         if (requestCompactMode)
         {
             requestCompactMode = false;
@@ -1526,6 +1527,10 @@ public sealed partial class MainWindow : Window
     {
         DrawPageTitle(Loc.T("Settings"), Loc.T("SettingsDescription"));
         DrawWebSyncSettings();
+        DrawPerformanceDiagnostics();
+        DrawSettingScope(SettingScope.SharedOnPc);
+        ImGui.TextWrapped(Loc.L("以下の表示設定は同じPCで共通です。ウィンドウの位置と最小化状態はクライアント別です。",
+            "Display settings below are shared on this PC. Window position and minimized state are per client."));
         ImGui.TextUnformatted(Loc.T("Language"));
         var languageIndex = plugin.Configuration.Language == "en" ? 1 : 0;
         ImGui.SetNextItemWidth(180 * ImGuiHelpers.GlobalScale);
@@ -1827,12 +1832,20 @@ public sealed partial class MainWindow : Window
             "Distance in yalms from the target hitbox. This supplies a preference to BMR without taking over dodging or movement."));
         if (enabled)
         {
+            DrawSettingScope(SettingScope.SharedOnPc);
             Slider(Loc.L("タンク", "Tank"), config.BmrTankCombatDistance, 1.5f, 2.5f, v => config.BmrTankCombatDistance = v);
             Slider(Loc.L("ヒーラー", "Healer"), config.BmrHealerCombatDistance, 6f, 18f, v => config.BmrHealerCombatDistance = v);
             Slider(Loc.L("近接DPS", "Melee DPS"), config.BmrMeleeCombatDistance, 2f, 2.5f, v => config.BmrMeleeCombatDistance = v);
             Slider(Loc.L("遠隔DPS（物理・魔法）", "Ranged DPS (physical and magical)"), config.BmrRangedCombatDistance, 10f, 22f, v => config.BmrRangedCombatDistance = v);
             ImGui.TextWrapped(Loc.L("BMRが戦闘移動を担当し、BMRのAIプリセットが未指定のフォロワーに適用します。リーダーの手動操作やAutoDutyは変更しません。",
                 "Applies to followers in BMR combat movement without a BMR AI preset. Does not change the leader's manual movement or AutoDuty."));
+            ImGui.Separator();
+            ImGui.TextWrapped(Loc.L("AIプリセット使用時は、上限付きのコピーを作成してBMRで選択します。選択中はボス以外にも適用されます。近すぎても後退せず、回避はBMRが担当します。",
+                "For AI presets, create a distance-cap copy and select it in BMR. It applies to all targets while selected, does not back away, and leaves dodging to BMR."));
+            if (ImGui.Button(Loc.L("現在のBMR AIプリセットを上限付きでコピー", "Copy current BMR AI preset with range cap")))
+                plugin.CharacterLink.CreateBmrPresetDistanceCopy();
+            if (plugin.CharacterLink.BmrPresetDistanceCopyStatus.Length > 0)
+                ImGui.TextWrapped(plugin.CharacterLink.BmrPresetDistanceCopyStatus);
             if (plugin.CharacterLink.BmrCombatDistanceStatus.Length > 0)
                 ImGui.TextWrapped(plugin.CharacterLink.BmrCombatDistanceStatus);
         }
@@ -1855,6 +1868,7 @@ public sealed partial class MainWindow : Window
         if (!ImGui.TreeNode(Loc.L("4人用ルーレット周回（試験）", "Light-party roulette loop (experimental)") + "##linked-roulette"))
             return;
 
+        DrawSettingScope(SettingScope.SharedOnPc);
         var link = plugin.CharacterLink;
         var config = plugin.Configuration;
         if (!link.IsLeader)
@@ -1954,6 +1968,9 @@ public sealed partial class MainWindow : Window
                 ? new Vector4(0.45f, 0.9f, 0.55f, 1f)
                 : new Vector4(0.72f, 0.72f, 0.76f, 1f),
             linkEnabled ? Loc.L("連携中", "Linked") : Loc.L("停止中", "Stopped"));
+
+        if (linkEnabled && !plugin.CharacterLink.RuntimeStopped)
+            ImGui.TextWrapped(Loc.L("このキャラ：", "This character: ") + plugin.CharacterLink.LinkedFrameStatus);
 
         var connectedLeader = plugin.CharacterLink.Peers.FirstOrDefault(x =>
             x.ContentId == plugin.Configuration.LinkLeaderContentId);
@@ -2326,6 +2343,7 @@ public sealed partial class MainWindow : Window
             }
             if (bmrAutoAtStart && plugin.CharacterLink.FollowerBmrStartupStatus.Length > 0)
                 ImGui.TextWrapped(plugin.CharacterLink.FollowerBmrStartupStatus);
+            DrawSettingScope(SettingScope.LocalClient);
             var syncBmr = plugin.Configuration.SyncBmrControls;
             if (ImGui.Checkbox(Loc.L("BMR操作・プリセットを同期（各クライアントで設定）", "Sync BMR controls and presets (per client)"), ref syncBmr))
             {
@@ -2402,6 +2420,7 @@ public sealed partial class MainWindow : Window
         {
             if (ImGui.TreeNode(Loc.L("賢者", "Sage") + "##link-job-sage"))
             {
+                DrawSettingScope(SettingScope.SageOnPc);
                 var sageAutoKardia = plugin.Configuration.SageAutoKardiaOnTank;
                 if (ImGui.Checkbox(Loc.L("連携中にタンクへカルディアを自動付与",
                         "Automatically apply Kardia to a tank while linked"), ref sageAutoKardia))
@@ -2420,6 +2439,7 @@ public sealed partial class MainWindow : Window
             ImGui.TextDisabled(Loc.L(
                 "リーダー側から、接続中のフォロワークライアントだけを制限します。リーダー自身は変更しません。",
                 "The leader limits connected follower clients only. The leader itself is not changed."));
+            DrawSettingScope(SettingScope.SharedOnPc);
             var roleFps = plugin.Configuration.RoleBasedFpsEnabled;
             if (plugin.CharacterLink.IsLeader &&
                 ImGui.Checkbox(Loc.L("フォロワーFPS制限を有効にする", "Enable follower FPS limit"), ref roleFps))

@@ -128,7 +128,7 @@ public sealed partial class CharacterLinkCoordinator
             FinishCombatFollowRecovery(tick);
             return true;
         }
-        if (!combatRecovery && (distance <= startDistance || (!keepCombatRange && EffectiveFollow.Recovery != true) ||
+        if (!combatRecovery && (distance <= startDistance || (!keepCombatRange && !EffectiveFollow.Recovery) ||
             !IsVnavmeshLoaded || tick < backendRetryAt))
         {
             followState.ResetProgress();
@@ -204,7 +204,9 @@ public sealed partial class CharacterLinkCoordinator
         return wrathRotationActive;
     }
 
-    private FollowOverrides EffectiveFollow => FollowOverrides.Resolve(plugin.Configuration,
+    private FollowOptionsLookup followOptionsLookup;
+
+    private EffectiveFollowOptions EffectiveFollow => followOptionsLookup.Resolve(plugin.Configuration,
         Plugin.PlayerState.ContentId, plugin.Configuration.LinkLeaderContentId);
 
     private (int Index, int Count) GetGroundFollowerOrder(LinkedCharacterState leader, DateTime now)
@@ -244,7 +246,7 @@ public sealed partial class CharacterLinkCoordinator
 
     private bool TryStartBmrFollow(LinkedCharacterState leader, DateTime now)
     {
-        if (plugin.Configuration.FollowNearby || EffectiveFollow.PreferBossMod != true || !IsPluginLoaded("BossModReborn") ||
+        if (plugin.Configuration.FollowNearby || !EffectiveFollow.PreferBossMod || !IsPluginLoaded("BossModReborn") ||
             combatAutomationActive || vnavRecoveryActive || IsVnavMovementRunning() ||
             Environment.TickCount64 < backendRetryAt)
         {

@@ -72,6 +72,8 @@ public sealed partial class MainWindow
             "青燐水バレル・魔導機械修理材は、各キャラの所持品でどちらかが100個未満なら一時停止します。",
             "The cycle pauses if either Ceruleum Tanks or Magitek Repair Materials falls below 100 in the current character's bags."));
         ImGui.Spacing();
+        ImGui.TextWrapped(Loc.L("周回するキャラ・売却リストは同じPCで共通。航行後の残数はキャラ別に保存します。",
+            "The cycle roster and sale list are shared on this PC. Post-dispatch supply counts are saved separately per character."));
         DrawSubmarineCycleRoster(characters, selection, cycle.Running);
 
         ImGui.Spacing();

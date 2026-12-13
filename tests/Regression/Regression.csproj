@@ -15,7 +15,9 @@
     <Compile Include="../../LinkedRouletteSession.cs" Link="LinkedRouletteSession.cs" />
     <Compile Include="../../BmrRoleDodgePolicy.cs" Link="BmrRoleDodgePolicy.cs" />
     <Compile Include="../../BmrCombatDistance.cs" Link="BmrCombatDistance.cs" />
+    <Compile Include="../../BmrPresetDistanceCopy.cs" Link="BmrPresetDistanceCopy.cs" />
     <Compile Include="../../SealedAreaTransferPolicy.cs" Link="SealedAreaTransferPolicy.cs" />
+    <Compile Include="../../LinkedFramePriority.cs" Link="LinkedFramePriority.cs" />
     <Compile Include="../../FollowStateMachine.cs" Link="FollowStateMachine.cs" />
     <Compile Include="../../LotteryPayment.cs" Link="LotteryPayment.cs" />
     <Compile Include="../../FollowController.cs" Link="FollowController.cs" />
@@ -25,6 +27,8 @@
     <Compile Include="../../FreeCompanyChestSession.cs" Link="FreeCompanyChestSession.cs" />
     <Compile Include="../../SharedConfigurationStore.cs" Link="SharedConfigurationStore.cs" />
     <Compile Include="../../Configuration.cs" Link="Configuration.cs" />
+    <Compile Include="../../AltMatePerf.cs" Link="AltMatePerf.cs" />
+    <Compile Include="../../FollowOptions.cs" Link="FollowOptions.cs" />
     <Compile Include="../../CrafterLevelingModels.cs" Link="CrafterLevelingModels.cs" />
   </ItemGroup>
 </Project>
