@@ -14,6 +14,7 @@ public sealed partial class CharacterLinkCoordinator
 
     private void UpdateBmrRoleDodge(bool eligible, LinkedCharacterState? leader = null)
     {
+        UpdateBmrCombatDistance(eligible, leader);
         var shouldApply = eligible && plugin.Configuration.BmrRoleDodgeEnabled;
         if (!shouldApply && bmrDodgeOverrides.Count == 0)
         {
