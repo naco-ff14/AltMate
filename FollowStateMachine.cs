@@ -238,6 +238,32 @@ internal sealed class ZoneBoundaryRoute(Vector3[] points, int recordedCount)
         return true;
     }
 
+    // A distant follower must first plan a walk to a point the leader actually
+    // stood on. Never route to the synthetic extension or to a different floor.
+    internal bool TryGetRejoinPoint(Vector3 follower, out Vector3 target)
+    {
+        target = default;
+        if (next >= 0 || !float.IsFinite(follower.LengthSquared()) ||
+            recordedCount < 2 || IsAheadOnExitLeg(follower, out _))
+            return false;
+
+        var best = 35f * 35f;
+        var found = false;
+        for (var i = 0; i < recordedCount - 1; i++)
+        {
+            var offset = points[i] - follower;
+            if (MathF.Abs(offset.Y) > 1.5f)
+                continue;
+            var distance = offset.LengthSquared();
+            if (distance >= best)
+                continue;
+            best = distance;
+            target = points[i];
+            found = true;
+        }
+        return found;
+    }
+
     private bool IsAheadOnExitLeg(Vector3 follower, out bool onExtension)
     {
         onExtension = false;
@@ -280,5 +306,54 @@ internal sealed class ZoneBoundaryRoute(Vector3[] points, int recordedCount)
         var heading = Vector3.Normalize(segment);
         var overshoot = Vector3.Dot(offset, heading);
         return overshoot >= 0 && (offset - heading * overshoot).LengthSquared() <= 0.6f * 0.6f;
+    }
+}
+
+internal sealed class ZoneBoundaryRejoinPlan(Vector3[] points)
+{
+    private int next;
+
+    // The planner can return an empty/partial path. Only consume a bounded
+    // route that really ends at the selected source breadcrumb.
+    internal static bool TryCreate(Vector3 start, Vector3 goal, IReadOnlyList<Vector3> waypoints,
+        out ZoneBoundaryRejoinPlan? plan)
+    {
+        plan = null;
+        if (waypoints.Count is < 1 or > 256 ||
+            !float.IsFinite(start.LengthSquared()) || !float.IsFinite(goal.LengthSquared()) ||
+            Vector3.DistanceSquared(waypoints[^1], goal) > 1.25f * 1.25f)
+            return false;
+
+        var length = 0f;
+        var previous = start;
+        var copy = new Vector3[waypoints.Count];
+        for (var i = 0; i < waypoints.Count; i++)
+        {
+            var point = waypoints[i];
+            if (!float.IsFinite(point.LengthSquared()))
+                return false;
+            length += Vector3.Distance(previous, point);
+            if (length > 65f)
+                return false;
+            copy[i] = point;
+            previous = point;
+        }
+        plan = new ZoneBoundaryRejoinPlan(copy);
+        return true;
+    }
+
+    internal bool TryGetTarget(Vector3 current, out Vector3 target)
+    {
+        while (next < points.Length)
+        {
+            target = points[next];
+            var offset = target - current;
+            if (offset.X * offset.X + offset.Z * offset.Z > 0.5f * 0.5f ||
+                MathF.Abs(offset.Y) > 1f)
+                return true;
+            next++;
+        }
+        target = default;
+        return false;
     }
 }

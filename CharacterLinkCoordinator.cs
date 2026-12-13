@@ -212,6 +212,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
     {
         SuspendFollowInput();
         runtimeStopped = true;
+        if (pendingZoneTargetTerritory != 0)
+            ResetZoneBoundaryApproach();
         RestoreBmrCombatDistance();
         StopLinkedRoulette();
         ResetFollowerBmrStartup();
@@ -561,6 +563,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         {
             linkedFrameStage = plugin.Configuration.LinkEnabled && !runtimeStopped && IsLeader ? LinkedFrameStage.Leader : LinkedFrameStage.Idle;
             boundaryEvidence.Reset();
+            if (pendingZoneTargetTerritory != 0)
+                ResetZoneBoundaryApproach();
             sealedTransferHold.Reset();
             dutyFollowTrail.Reset();
             ClearPendingInteraction();
@@ -1454,17 +1458,33 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         var local = Plugin.ObjectTable.LocalPlayer;
         if (local is null)
             return;
-        if (pendingZoneBoundary is null || !pendingZoneBoundary.TryGetTarget(local.Position, out var waypoint))
+        var position = local.Position;
+        if (UpdateBoundaryRejoin(position))
+            return;
+        if (pendingZoneBoundary is null)
         {
-            smoothFollow.Stop();
-            Plugin.Log.Information("[AltMate ZoneBoundary] follower outside route {Source} -> {Destination}; stop",
-                pendingZoneSourceTerritory, pendingZoneTargetTerritory);
-            ResetZoneBoundaryApproach();
-            GeneralTravelStatus = "エリア境界：記録経路を横断できませんでした";
+            StopBoundaryWithStatus("エリア境界：記録経路がありません", "missing route");
             return;
         }
+        if (pendingZoneBoundary.TryGetTarget(position, out var waypoint))
+        {
+            FollowBoundaryWaypoint(position, waypoint, "リーダーの移動経路をたどってエリア境界へ移動中");
+            return;
+        }
+        if (!boundaryRejoinAttempted && pendingZoneBoundary.TryGetRejoinPoint(position, out var joinPoint))
+        {
+            if (TryStartBoundaryRejoin(position, joinPoint))
+                return;
+            StopBoundaryWithStatus("エリア境界：経路への合流にはvnavmeshの地上経路が必要です", "rejoin planner unavailable");
+            return;
+        }
+        StopBoundaryWithStatus("エリア境界：記録経路を横断できませんでした", "no remaining reachable route");
+    }
+
+    private void FollowBoundaryWaypoint(Vector3 position, Vector3 waypoint, string status)
+    {
         var tick = Environment.TickCount64;
-        var direction = new Vector3(waypoint.X - local.Position.X, 0, waypoint.Z - local.Position.Z);
+        var direction = new Vector3(waypoint.X - position.X, 0, waypoint.Z - position.Z);
         var remaining = direction.Length();
         if (zoneBoundaryProgressAt < 0 || waypoint != zoneBoundaryLastWaypoint ||
             remaining + 0.35f < zoneBoundaryBestDistance)
@@ -1475,22 +1495,29 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         }
         else if (tick - zoneBoundaryProgressAt >= 4000)
         {
-            smoothFollow.Stop();
-            Plugin.Log.Information("[AltMate ZoneBoundary] no progress {Source} -> {Destination}; stop",
-                pendingZoneSourceTerritory, pendingZoneTargetTerritory);
-            ResetZoneBoundaryApproach();
-            GeneralTravelStatus = "エリア境界：経路上で進めないため待機";
+            StopBoundaryWithStatus("エリア境界：経路上で進めないため待機", "no progress");
             return;
         }
         StopBmrFollow();
         StopVnavRecovery();
         smoothFollow.Follow(direction);
         zoneTransitionApproachActive = true;
-        GeneralTravelStatus = "リーダーの移動経路をたどってエリア境界へ移動中";
+        GeneralTravelStatus = status;
+    }
+
+    private void StopBoundaryWithStatus(string status, string reason)
+    {
+        smoothFollow.Stop();
+        Plugin.Log.Information("[AltMate ZoneBoundary] {Reason} {Source} -> {Destination}; stop",
+            reason, pendingZoneSourceTerritory, pendingZoneTargetTerritory);
+        ResetZoneBoundaryApproach();
+        GeneralTravelStatus = status;
     }
 
     private void ResetZoneBoundaryApproach()
     {
+        ClearBoundaryRejoin();
+        boundaryRejoinAttempted = false;
         pendingZoneSourceTerritory = 0;
         pendingZoneTargetTerritory = 0;
         pendingZoneTransitionExpiresUtc = default;
@@ -3219,6 +3246,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     public void Dispose()
     {
+        ClearBoundaryRejoin();
         RestoreBmrCombatDistance();
         DisposeBmrRoleDodge();
         StopBmrFollow();
