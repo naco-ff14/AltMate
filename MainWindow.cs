@@ -2302,6 +2302,23 @@ public sealed partial class MainWindow : Window
             ImGui.TextDisabled($"{Loc.T("Status")}：{Loc.Status(GetDisplayedStatus(plugin.CharacterLink.CombatStatus, x => x.CombatStatus))}");
         }
 
+        if (ImGui.CollapsingHeader(Loc.L("ジョブ個別設定", "Job-specific settings") + "##link-jobs"))
+        {
+            if (ImGui.TreeNode(Loc.L("賢者", "Sage") + "##link-job-sage"))
+            {
+                var sageAutoKardia = plugin.Configuration.SageAutoKardiaOnTank;
+                if (ImGui.Checkbox(Loc.L("連携中にタンクへカルディアを自動付与",
+                        "Automatically apply Kardia to a tank while linked"), ref sageAutoKardia))
+                {
+                    plugin.Configuration.SageAutoKardiaOnTank = sageAutoKardia;
+                    plugin.Configuration.Save();
+                }
+                ImGui.TextWrapped(Loc.L("同じPTのリーダーがタンクなら優先し、そうでなければスタンス中のタンクを優先します。タンクに自分のカルディアが付いていれば付け直しません。",
+                    "Prefers the linked leader if they are a tank, otherwise a tank with stance on. Keeps your Kardia on an eligible tank."));
+                ImGui.TreePop();
+            }
+        }
+
         if (ImGui.CollapsingHeader(Loc.L("フォロワーFPS制限", "Follower FPS limit") + "##link-fps"))
         {
             ImGui.TextDisabled(Loc.L(
