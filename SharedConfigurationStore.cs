@@ -14,6 +14,9 @@ internal sealed class SharedConfigurationStore : IDisposable
     private readonly string path;
     private readonly JsonSerializerOptions jsonOptions = new() { WriteIndented = true };
     private long knownRevision;
+    private Guid? knownRecoveryGeneration;
+    private DateTime nextReadWarningUtc;
+    internal bool LastWriteBlockedByUnreadableSharedFile { get; private set; }
     private DateTime lastPollUtc;
     private DateTime lastFullPollUtc;
     private (DateTime ModifiedUtc, long Length)? observedFile;
@@ -37,17 +40,33 @@ internal sealed class SharedConfigurationStore : IDisposable
             return knownRevision;
         try
         {
-            var shared = ReadUnsafe();
-            if (shared is null)
+            var source = ReadForWrite();
+            var document = source.Document;
+            try
             {
-                var initial = new SharedDocument { Revision = 1, Configuration = Clone(target) };
-                WriteUnsafe(initial);
-                knownRevision = initial.Revision;
+                if (source.CanInitialize)
+                {
+                    document = new SharedDocument { Revision = 1, Configuration = Clone(target) };
+                    WriteUnsafe(document, source.Primary);
+                }
+                else if (source.FromBackup && document is not null)
+                {
+                    AdvanceRevision(document, fromBackup: true);
+                    WriteUnsafe(document, source.Primary);
+                }
             }
-            else
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                MergeInto(target, shared.Configuration, preferIncomingSettings: true);
-                knownRevision = shared.Revision;
+                settingsBaseline = Clone(target);
+                WarnUnreadable(error);
+                return knownRevision;
+            }
+            if (document is not null)
+            {
+                if (!source.CanInitialize)
+                    MergeInto(target, document.Configuration, preferIncomingSettings: true);
+                knownRevision = document.Revision;
+                knownRecoveryGeneration = document.RecoveryGeneration;
             }
             settingsBaseline = Clone(target);
             return knownRevision;
@@ -65,24 +84,32 @@ internal sealed class SharedConfigurationStore : IDisposable
         bool wait = false)
     {
         revision = knownRevision;
+        LastWriteBlockedByUnreadableSharedFile = false;
         if (!TryEnter(wait))
             return false;
         try
         {
-            var document = ReadUnsafe() ?? new SharedDocument();
+            var source = ReadForWrite();
+            if (source.Document is null && !source.CanInitialize)
+            {
+                LastWriteBlockedByUnreadableSharedFile = true;
+                return false;
+            }
+            var document = source.Document ?? new SharedDocument();
             var merged = document.Configuration ?? new Configuration();
             MergeInto(merged, current, preferIncomingSettings: false);
             if (includeSharedSettings)
                 ApplyChangedSettings(merged, current, settingsBaseline);
             document.Configuration = merged;
-            document.Revision = Math.Max(document.Revision, knownRevision) + 1;
-            WriteUnsafe(document);
+            AdvanceRevision(document, source.FromBackup);
+            WriteUnsafe(document, source.Primary);
             // データのみの保存では、このクライアントで編集中の共通設定を
             // 共有ファイルの旧値で巻き戻さない。
             MergeInto(current, merged, preferIncomingSettings: includeSharedSettings);
             if (includeSharedSettings)
                 settingsBaseline = Clone(current);
             knownRevision = document.Revision;
+            knownRecoveryGeneration = document.RecoveryGeneration;
             revision = knownRevision;
             return true;
         }
@@ -101,23 +128,43 @@ internal sealed class SharedConfigurationStore : IDisposable
         if (!fullCheck && observedFile == FileStamp())
             return false;
         if (fullCheck) lastFullPollUtc = now;
-        return ReloadIfNewer(target, knownRevision + 1, out revision);
+        return TryReload(target, knownRevision + 1, out revision);
     }
 
     internal bool ReloadIfNewer(Configuration target, long minimumRevision, out long revision)
     {
         revision = knownRevision;
-        if (minimumRevision <= knownRevision) return false;
+        if (minimumRevision <= knownRevision)
+            return false;
+        return TryReload(target, minimumRevision, out revision);
+    }
+
+    private bool TryReload(Configuration target, long minimumRevision, out long revision)
+    {
+        revision = knownRevision;
         if (!TryEnter(wait: false))
             return false;
+        using var diagnostic = AltMatePerf.Measure(AltMatePerfStage.SharedReload);
         try
         {
-            var document = ReadUnsafe();
-            if (document is null || document.Revision < minimumRevision || document.Revision <= knownRevision)
+            var primary = ReadDocument(path);
+            if (primary.Document is not { } document)
+            {
+                if (primary.State != ReadState.Missing)
+                    WarnUnreadable(primary.Error);
+                return false;
+            }
+            observedFile = FileStamp();
+            // A reader never imports a bare backup. It can accept a successfully installed
+            // recovery generation via its regular poll even if the clock or revision went backwards.
+            var newRecovery = document.RecoveryGeneration.HasValue &&
+                document.RecoveryGeneration != knownRecoveryGeneration;
+            if (!newRecovery && (document.Revision < minimumRevision || document.Revision <= knownRevision))
                 return false;
             MergeInto(target, document.Configuration, preferIncomingSettings: true);
             settingsBaseline = Clone(target);
             knownRevision = document.Revision;
+            knownRecoveryGeneration = document.RecoveryGeneration;
             revision = knownRevision;
             return true;
         }
@@ -141,38 +188,112 @@ internal sealed class SharedConfigurationStore : IDisposable
         catch (UnauthorizedAccessException) { return null; }
     }
 
-    private SharedDocument? ReadUnsafe()
+    private WriteSource ReadForWrite()
+    {
+        var primary = ReadDocument(path);
+        if (primary.Document is { } document)
+        {
+            observedFile = FileStamp();
+            return new(primary.State, document);
+        }
+
+        // A transient sharing or permission error is not proof of corruption.
+        // In that case do not attempt to replace the primary, even with a good backup.
+        if (primary.State == ReadState.Unavailable)
+        {
+            WarnUnreadable(primary.Error);
+            return new(primary.State, null);
+        }
+
+        var backup = ReadDocument(path + ".bak");
+        if (backup.Document is { } recovered)
+            return new(primary.State, recovered, FromBackup: true);
+
+        if (primary.State == ReadState.Missing && backup.State == ReadState.Missing && knownRevision == 0)
+            return new(primary.State, null, CanInitialize: true);
+
+        WarnUnreadable(primary.Error ?? backup.Error);
+        return new(primary.State, null);
+    }
+
+    private (ReadState State, SharedDocument? Document, Exception? Error) ReadDocument(string file)
     {
         try
         {
-            var stamp = FileStamp();
-            var document = File.Exists(path)
-                ? JsonSerializer.Deserialize<SharedDocument>(File.ReadAllText(path), jsonOptions)
-                : null;
-            observedFile = stamp;
-            return document;
+            var text = File.ReadAllText(file);
+            var document = JsonSerializer.Deserialize<SharedDocument>(text, jsonOptions);
+            if (document?.Configuration is null || document.Revision is <= 0 or >= 9_007_199_254_740_990L)
+                throw new JsonException("Shared configuration envelope or revision is invalid.");
+            return (ReadState.Ready, document, null);
         }
-        catch (Exception exception)
+        catch (FileNotFoundException) { return (ReadState.Missing, null, null); }
+        catch (JsonException error) { return (ReadState.Corrupt, null, error); }
+        catch (IOException error) { return (ReadState.Unavailable, null, error); }
+        catch (UnauthorizedAccessException error) { return (ReadState.Unavailable, null, error); }
+    }
+
+    private void WarnUnreadable(Exception? error)
+    {
+        var now = DateTime.UtcNow;
+        if (now < nextReadWarningUtc)
+            return;
+        nextReadWarningUtc = now.AddSeconds(30);
+        Plugin.Log.Warning(error ?? new IOException("Shared configuration disappeared after it was loaded."),
+            "AltMate共有設定を安全に読み書きできません。既存ファイルと設定を維持して再試行します。");
+    }
+
+    private void AdvanceRevision(SharedDocument document, bool fromBackup)
+    {
+        var previous = Math.Max(document.Revision, knownRevision);
+        if (fromBackup)
         {
-            Plugin.Log.Warning(exception, "AltMate共有設定を読み込めませんでした。直前の設定を維持します。");
-            return null;
+            // A previous backup normally trails its primary by one. The time floor also
+            // outruns ordinary pre-recovery revisions. The generation handles clock rollback.
+            document.Revision = Math.Max(previous + 2, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            document.RecoveryGeneration = Guid.NewGuid();
+        }
+        else
+            document.Revision = previous + 1;
+    }
+
+    private void WriteUnsafe(SharedDocument document, ReadState primaryState)
+    {
+        var temporary = path + "." + Environment.ProcessId + ".tmp";
+        try
+        {
+            File.WriteAllText(temporary, JsonSerializer.Serialize(document, jsonOptions));
+            if (primaryState == ReadState.Missing)
+            {
+                File.Move(temporary, path);
+            }
+            else if (primaryState is ReadState.Ready or ReadState.Corrupt)
+            {
+                // File.Replace backs up the OLD primary. A failed primary must never rotate over .bak.
+                var backup = primaryState == ReadState.Ready ? path + ".bak" :
+                    path + ".corrupt." + Guid.NewGuid().ToString("N");
+                try { File.Replace(temporary, path, backup, true); }
+                catch (PlatformNotSupportedException)
+                {
+                    File.Copy(path, backup, overwrite: primaryState == ReadState.Ready);
+                    File.Move(temporary, path, overwrite: true);
+                }
+            }
+            else
+                throw new InvalidOperationException("Cannot replace an unverified primary file.");
+            observedFile = FileStamp();
+        }
+        finally
+        {
+            try { File.Delete(temporary); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 
-    private void WriteUnsafe(SharedDocument document)
-    {
-        var temporary = path + "." + Environment.ProcessId + ".tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(document, jsonOptions));
-        if (File.Exists(path))
-        {
-            var backup = path + ".bak";
-            try { File.Replace(temporary, path, backup, true); }
-            catch (PlatformNotSupportedException) { File.Move(temporary, path, true); }
-        }
-        else
-            File.Move(temporary, path);
-        observedFile = FileStamp();
-    }
+    private enum ReadState { Missing, Ready, Corrupt, Unavailable }
+
+    private readonly record struct WriteSource(ReadState Primary, SharedDocument? Document,
+        bool FromBackup = false, bool CanInitialize = false);
 
     private static void MergeOverrideChanges<TKey>(Dictionary<TKey, FollowOverrides> target,
         Dictionary<TKey, FollowOverrides> current, Dictionary<TKey, FollowOverrides> baseline) where TKey : notnull
@@ -310,158 +431,166 @@ internal sealed class SharedConfigurationStore : IDisposable
             target.CycleAnchorUtc = incoming.CycleAnchorUtc;
         }
         if (!preferIncomingSettings) return;
+        ApplySharedScalarSettings(target, incoming);
         target.SubmarineCycleCharacters = incoming.SubmarineCycleCharacters;
         target.SubmarineCycleSellItems = incoming.SubmarineCycleSellItems;
         target.SubmarineCycleLastReport = incoming.SubmarineCycleLastReport;
         target.CharacterFollowOverrides = incoming.CharacterFollowOverrides;
         target.PairFollowOverrides = incoming.PairFollowOverrides;
-        target.LinkEnabled = incoming.LinkEnabled;
-        target.LinkLeaderContentId = incoming.LinkLeaderContentId;
-        target.AutoFollowEnabled = incoming.AutoFollowEnabled;
-        target.SyncJumpEnabled = incoming.SyncJumpEnabled;
-        target.SyncSprintEnabled = incoming.SyncSprintEnabled;
-        target.AutoRidePillionEnabled = incoming.AutoRidePillionEnabled;
-        target.MountRouletteFallbackEnabled = incoming.MountRouletteFallbackEnabled;
-        target.AutoAcceptPartyInviteEnabled = incoming.AutoAcceptPartyInviteEnabled;
-        target.SyncSealedAreaTransferEnabled = incoming.SyncSealedAreaTransferEnabled;
-        target.PauseLinkInCombat = incoming.PauseLinkInCombat;
-        target.FollowStartDistance = incoming.FollowStartDistance;
-        target.FollowMaxDistance = incoming.FollowMaxDistance;
-        target.FollowNearby = incoming.FollowNearby;
-        target.DistanceOnlyFollowEnabled = incoming.DistanceOnlyFollowEnabled;
-        target.SpreadFollowers = incoming.SpreadFollowers;
-        target.PreferBossModFollow = incoming.PreferBossModFollow;
-        target.VnavmeshStuckRecoveryEnabled = incoming.VnavmeshStuckRecoveryEnabled;
-        target.SyncLeaderInteractionEnabled = incoming.SyncLeaderInteractionEnabled;
-        target.CombatLinkEnabled = incoming.CombatLinkEnabled;
-        target.AutoLimitBreakEnabled = incoming.AutoLimitBreakEnabled;
-        target.LimitBreakCharacterId = incoming.LimitBreakCharacterId;
-        target.AutoTankStanceEnabled = incoming.AutoTankStanceEnabled;
-        target.SageAutoKardiaOnTank = incoming.SageAutoKardiaOnTank;
-        target.FollowerBmrAutoOnLinkStart = incoming.FollowerBmrAutoOnLinkStart;
-        target.AutoBarrierLeaderEnabled = incoming.AutoBarrierLeaderEnabled;
-        target.KeepCombatRangeEnabled = incoming.KeepCombatRangeEnabled;
-        target.BossModRole = incoming.BossModRole;
-        target.BmrRoleCombatDistanceEnabled = incoming.BmrRoleCombatDistanceEnabled;
-        target.BmrTankCombatDistance = incoming.BmrTankCombatDistance;
-        target.BmrHealerCombatDistance = incoming.BmrHealerCombatDistance;
-        target.BmrMeleeCombatDistance = incoming.BmrMeleeCombatDistance;
-        target.BmrRangedCombatDistance = incoming.BmrRangedCombatDistance;
-        target.UseBossModReborn = incoming.UseBossModReborn;
-        target.UseRotationSolverReborn = incoming.UseRotationSolverReborn;
-        target.CombatStopDelaySeconds = incoming.CombatStopDelaySeconds;
-        target.DeepDungeonCombatDelaySeconds = incoming.DeepDungeonCombatDelaySeconds;
-        target.OccultAethernetSyncEnabled = incoming.OccultAethernetSyncEnabled;
-        target.SyncReturnEnabled = incoming.SyncReturnEnabled;
-        target.SyncDutyCommenceEnabled = incoming.SyncDutyCommenceEnabled;
-        target.LinkedRouletteId = incoming.LinkedRouletteId;
-        target.LinkedRouletteRuns = incoming.LinkedRouletteRuns;
-        target.SyncTeleportInvitationEnabled = incoming.SyncTeleportInvitationEnabled;
-        target.SyncRegularTeleportEnabled = incoming.SyncRegularTeleportEnabled;
-        target.SyncCityAethernetEnabled = incoming.SyncCityAethernetEnabled;
-        target.SyncResidentialAethernetEnabled = incoming.SyncResidentialAethernetEnabled;
-        target.SyncZoneBoundaryEnabled = incoming.SyncZoneBoundaryEnabled;
-        target.SyncFreeCompanyEstateEnabled = incoming.SyncFreeCompanyEstateEnabled;
-        target.AutoOpenNearbyTreasureEnabled = incoming.AutoOpenNearbyTreasureEnabled;
-        target.RoleBasedFpsEnabled = incoming.RoleBasedFpsEnabled;
-        target.LeaderFpsLimit = incoming.LeaderFpsLimit;
-        target.FollowerFpsLimit = incoming.FollowerFpsLimit;
         target.CustomDeliverySettings = incoming.CustomDeliverySettings ?? new CustomDeliverySettings();
-        target.Language = incoming.Language;
-        target.ShowChatMessages = incoming.ShowChatMessages;
-        target.WindowBackgroundOpacity = incoming.WindowBackgroundOpacity;
-        target.CompactWindowBackgroundOpacity = incoming.CompactWindowBackgroundOpacity;
-        target.CompactMainMenu = incoming.CompactMainMenu;
         target.HiddenCompactMenuSections = incoming.HiddenCompactMenuSections is null
             ? new HashSet<int>()
             : new HashSet<int>(incoming.HiddenCompactMenuSections);
-        if (!string.IsNullOrWhiteSpace(incoming.LocalLinkKey)) target.LocalLinkKey = incoming.LocalLinkKey;
     }
 
     private static void ApplyChangedSettings(Configuration target, Configuration current, Configuration baseline)
     {
+        ApplySharedScalarSettings(target, current, baseline);
         if (!current.SubmarineCycleCharacters.SequenceEqual(baseline.SubmarineCycleCharacters))
             target.SubmarineCycleCharacters = current.SubmarineCycleCharacters;
         if (!current.SubmarineCycleSellItems.SetEquals(baseline.SubmarineCycleSellItems))
             target.SubmarineCycleSellItems = current.SubmarineCycleSellItems;
         if (!current.SubmarineCycleLastReport.SequenceEqual(baseline.SubmarineCycleLastReport))
             target.SubmarineCycleLastReport = current.SubmarineCycleLastReport;
-        if (current.LinkEnabled != baseline.LinkEnabled) target.LinkEnabled = current.LinkEnabled;
-        if (current.LinkLeaderContentId != baseline.LinkLeaderContentId) target.LinkLeaderContentId = current.LinkLeaderContentId;
-        if (current.AutoFollowEnabled != baseline.AutoFollowEnabled) target.AutoFollowEnabled = current.AutoFollowEnabled;
-        if (current.SyncJumpEnabled != baseline.SyncJumpEnabled) target.SyncJumpEnabled = current.SyncJumpEnabled;
-        if (current.SyncSprintEnabled != baseline.SyncSprintEnabled) target.SyncSprintEnabled = current.SyncSprintEnabled;
-        if (current.AutoRidePillionEnabled != baseline.AutoRidePillionEnabled) target.AutoRidePillionEnabled = current.AutoRidePillionEnabled;
-        if (current.MountRouletteFallbackEnabled != baseline.MountRouletteFallbackEnabled) target.MountRouletteFallbackEnabled = current.MountRouletteFallbackEnabled;
-        if (current.AutoAcceptPartyInviteEnabled != baseline.AutoAcceptPartyInviteEnabled) target.AutoAcceptPartyInviteEnabled = current.AutoAcceptPartyInviteEnabled;
-        if (current.SyncSealedAreaTransferEnabled != baseline.SyncSealedAreaTransferEnabled) target.SyncSealedAreaTransferEnabled = current.SyncSealedAreaTransferEnabled;
-        if (current.PauseLinkInCombat != baseline.PauseLinkInCombat) target.PauseLinkInCombat = current.PauseLinkInCombat;
-        if (Math.Abs(current.FollowStartDistance - baseline.FollowStartDistance) > 0.001f) target.FollowStartDistance = current.FollowStartDistance;
-        if (current.FollowMaxDistance != baseline.FollowMaxDistance) target.FollowMaxDistance = current.FollowMaxDistance;
         MergeOverrideChanges(target.CharacterFollowOverrides, current.CharacterFollowOverrides, baseline.CharacterFollowOverrides);
         MergeOverrideChanges(target.PairFollowOverrides, current.PairFollowOverrides, baseline.PairFollowOverrides);
-        if (current.FollowNearby != baseline.FollowNearby) target.FollowNearby = current.FollowNearby;
-        if (current.DistanceOnlyFollowEnabled != baseline.DistanceOnlyFollowEnabled)
-            target.DistanceOnlyFollowEnabled = current.DistanceOnlyFollowEnabled;
-        if (current.SpreadFollowers != baseline.SpreadFollowers) target.SpreadFollowers = current.SpreadFollowers;
-        if (current.PreferBossModFollow != baseline.PreferBossModFollow) target.PreferBossModFollow = current.PreferBossModFollow;
-        if (current.VnavmeshStuckRecoveryEnabled != baseline.VnavmeshStuckRecoveryEnabled) target.VnavmeshStuckRecoveryEnabled = current.VnavmeshStuckRecoveryEnabled;
-        if (current.SyncLeaderInteractionEnabled != baseline.SyncLeaderInteractionEnabled) target.SyncLeaderInteractionEnabled = current.SyncLeaderInteractionEnabled;
-        if (current.CombatLinkEnabled != baseline.CombatLinkEnabled) target.CombatLinkEnabled = current.CombatLinkEnabled;
-        if (current.AutoLimitBreakEnabled != baseline.AutoLimitBreakEnabled) target.AutoLimitBreakEnabled = current.AutoLimitBreakEnabled;
-        if (current.LimitBreakCharacterId != baseline.LimitBreakCharacterId) target.LimitBreakCharacterId = current.LimitBreakCharacterId;
-        if (current.AutoTankStanceEnabled != baseline.AutoTankStanceEnabled) target.AutoTankStanceEnabled = current.AutoTankStanceEnabled;
-        if (current.SageAutoKardiaOnTank != baseline.SageAutoKardiaOnTank) target.SageAutoKardiaOnTank = current.SageAutoKardiaOnTank;
-        if (current.FollowerBmrAutoOnLinkStart != baseline.FollowerBmrAutoOnLinkStart) target.FollowerBmrAutoOnLinkStart = current.FollowerBmrAutoOnLinkStart;
-        if (current.AutoBarrierLeaderEnabled != baseline.AutoBarrierLeaderEnabled) target.AutoBarrierLeaderEnabled = current.AutoBarrierLeaderEnabled;
-        if (current.KeepCombatRangeEnabled != baseline.KeepCombatRangeEnabled) target.KeepCombatRangeEnabled = current.KeepCombatRangeEnabled;
-        if (current.BossModRole != baseline.BossModRole) target.BossModRole = current.BossModRole;
-        if (current.BmrRoleCombatDistanceEnabled != baseline.BmrRoleCombatDistanceEnabled) target.BmrRoleCombatDistanceEnabled = current.BmrRoleCombatDistanceEnabled;
-        if (current.BmrTankCombatDistance != baseline.BmrTankCombatDistance) target.BmrTankCombatDistance = current.BmrTankCombatDistance;
-        if (current.BmrHealerCombatDistance != baseline.BmrHealerCombatDistance) target.BmrHealerCombatDistance = current.BmrHealerCombatDistance;
-        if (current.BmrMeleeCombatDistance != baseline.BmrMeleeCombatDistance) target.BmrMeleeCombatDistance = current.BmrMeleeCombatDistance;
-        if (current.BmrRangedCombatDistance != baseline.BmrRangedCombatDistance) target.BmrRangedCombatDistance = current.BmrRangedCombatDistance;
-        if (current.UseBossModReborn != baseline.UseBossModReborn) target.UseBossModReborn = current.UseBossModReborn;
-        if (current.UseRotationSolverReborn != baseline.UseRotationSolverReborn) target.UseRotationSolverReborn = current.UseRotationSolverReborn;
-        if (current.DeepDungeonCombatDelaySeconds != baseline.DeepDungeonCombatDelaySeconds) target.DeepDungeonCombatDelaySeconds = current.DeepDungeonCombatDelaySeconds;
-        if (Math.Abs(current.CombatStopDelaySeconds - baseline.CombatStopDelaySeconds) > 0.001f) target.CombatStopDelaySeconds = current.CombatStopDelaySeconds;
-        if (current.OccultAethernetSyncEnabled != baseline.OccultAethernetSyncEnabled) target.OccultAethernetSyncEnabled = current.OccultAethernetSyncEnabled;
-        if (current.SyncReturnEnabled != baseline.SyncReturnEnabled) target.SyncReturnEnabled = current.SyncReturnEnabled;
-        if (current.SyncDutyCommenceEnabled != baseline.SyncDutyCommenceEnabled) target.SyncDutyCommenceEnabled = current.SyncDutyCommenceEnabled;
-        if (current.LinkedRouletteId != baseline.LinkedRouletteId) target.LinkedRouletteId = current.LinkedRouletteId;
-        if (current.LinkedRouletteRuns != baseline.LinkedRouletteRuns) target.LinkedRouletteRuns = current.LinkedRouletteRuns;
-        if (current.SyncTeleportInvitationEnabled != baseline.SyncTeleportInvitationEnabled) target.SyncTeleportInvitationEnabled = current.SyncTeleportInvitationEnabled;
-        if (current.SyncRegularTeleportEnabled != baseline.SyncRegularTeleportEnabled) target.SyncRegularTeleportEnabled = current.SyncRegularTeleportEnabled;
-        if (current.SyncCityAethernetEnabled != baseline.SyncCityAethernetEnabled) target.SyncCityAethernetEnabled = current.SyncCityAethernetEnabled;
-        if (current.SyncResidentialAethernetEnabled != baseline.SyncResidentialAethernetEnabled) target.SyncResidentialAethernetEnabled = current.SyncResidentialAethernetEnabled;
-        if (current.SyncZoneBoundaryEnabled != baseline.SyncZoneBoundaryEnabled) target.SyncZoneBoundaryEnabled = current.SyncZoneBoundaryEnabled;
-        if (current.SyncFreeCompanyEstateEnabled != baseline.SyncFreeCompanyEstateEnabled) target.SyncFreeCompanyEstateEnabled = current.SyncFreeCompanyEstateEnabled;
-        if (current.AutoOpenNearbyTreasureEnabled != baseline.AutoOpenNearbyTreasureEnabled) target.AutoOpenNearbyTreasureEnabled = current.AutoOpenNearbyTreasureEnabled;
-        if (current.RoleBasedFpsEnabled != baseline.RoleBasedFpsEnabled) target.RoleBasedFpsEnabled = current.RoleBasedFpsEnabled;
-        if (current.LeaderFpsLimit != baseline.LeaderFpsLimit) target.LeaderFpsLimit = current.LeaderFpsLimit;
-        if (current.FollowerFpsLimit != baseline.FollowerFpsLimit) target.FollowerFpsLimit = current.FollowerFpsLimit;
         if (JsonSerializer.Serialize(current.CustomDeliverySettings) !=
             JsonSerializer.Serialize(baseline.CustomDeliverySettings))
             target.CustomDeliverySettings = current.CustomDeliverySettings;
-        if (current.Language != baseline.Language) target.Language = current.Language;
-        if (current.ShowChatMessages != baseline.ShowChatMessages) target.ShowChatMessages = current.ShowChatMessages;
-        if (Math.Abs(current.WindowBackgroundOpacity - baseline.WindowBackgroundOpacity) > 0.001f)
-            target.WindowBackgroundOpacity = current.WindowBackgroundOpacity;
-        if (Math.Abs(current.CompactWindowBackgroundOpacity - baseline.CompactWindowBackgroundOpacity) > 0.001f)
-            target.CompactWindowBackgroundOpacity = current.CompactWindowBackgroundOpacity;
-        if (current.CompactMainMenu != baseline.CompactMainMenu)
-            target.CompactMainMenu = current.CompactMainMenu;
         if (!(current.HiddenCompactMenuSections ?? new HashSet<int>())
             .SetEquals(baseline.HiddenCompactMenuSections ?? new HashSet<int>()))
             target.HiddenCompactMenuSections = new HashSet<int>(current.HiddenCompactMenuSections ?? new HashSet<int>());
-        if (current.LocalLinkKey != baseline.LocalLinkKey) target.LocalLinkKey = current.LocalLinkKey;
+    }
+
+    // One list for a full incoming snapshot and for a stale writer's field-level delta.
+    // When baseline is absent, copy the incoming values except for an empty link key.
+    private static void ApplySharedScalarSettings(Configuration target, Configuration source, Configuration? baseline = null)
+    {
+        if (baseline is null || source.LinkEnabled != baseline.LinkEnabled)
+            target.LinkEnabled = source.LinkEnabled;
+        if (baseline is null || source.LinkLeaderContentId != baseline.LinkLeaderContentId)
+            target.LinkLeaderContentId = source.LinkLeaderContentId;
+        if (baseline is null || source.AutoFollowEnabled != baseline.AutoFollowEnabled)
+            target.AutoFollowEnabled = source.AutoFollowEnabled;
+        if (baseline is null || source.SyncJumpEnabled != baseline.SyncJumpEnabled)
+            target.SyncJumpEnabled = source.SyncJumpEnabled;
+        if (baseline is null || source.SyncSprintEnabled != baseline.SyncSprintEnabled)
+            target.SyncSprintEnabled = source.SyncSprintEnabled;
+        if (baseline is null || source.AutoRidePillionEnabled != baseline.AutoRidePillionEnabled)
+            target.AutoRidePillionEnabled = source.AutoRidePillionEnabled;
+        if (baseline is null || source.MountRouletteFallbackEnabled != baseline.MountRouletteFallbackEnabled)
+            target.MountRouletteFallbackEnabled = source.MountRouletteFallbackEnabled;
+        if (baseline is null || source.AutoAcceptPartyInviteEnabled != baseline.AutoAcceptPartyInviteEnabled)
+            target.AutoAcceptPartyInviteEnabled = source.AutoAcceptPartyInviteEnabled;
+        if (baseline is null || source.SyncSealedAreaTransferEnabled != baseline.SyncSealedAreaTransferEnabled)
+            target.SyncSealedAreaTransferEnabled = source.SyncSealedAreaTransferEnabled;
+        if (baseline is null || source.PauseLinkInCombat != baseline.PauseLinkInCombat)
+            target.PauseLinkInCombat = source.PauseLinkInCombat;
+        if (baseline is null || Math.Abs(source.FollowStartDistance - baseline.FollowStartDistance) > 0.001f)
+            target.FollowStartDistance = source.FollowStartDistance;
+        if (baseline is null || source.FollowMaxDistance != baseline.FollowMaxDistance)
+            target.FollowMaxDistance = source.FollowMaxDistance;
+        if (baseline is null || source.FollowNearby != baseline.FollowNearby)
+            target.FollowNearby = source.FollowNearby;
+        if (baseline is null || source.DistanceOnlyFollowEnabled != baseline.DistanceOnlyFollowEnabled)
+            target.DistanceOnlyFollowEnabled = source.DistanceOnlyFollowEnabled;
+        if (baseline is null || source.SpreadFollowers != baseline.SpreadFollowers)
+            target.SpreadFollowers = source.SpreadFollowers;
+        if (baseline is null || source.PreferBossModFollow != baseline.PreferBossModFollow)
+            target.PreferBossModFollow = source.PreferBossModFollow;
+        if (baseline is null || source.VnavmeshStuckRecoveryEnabled != baseline.VnavmeshStuckRecoveryEnabled)
+            target.VnavmeshStuckRecoveryEnabled = source.VnavmeshStuckRecoveryEnabled;
+        if (baseline is null || source.SyncLeaderInteractionEnabled != baseline.SyncLeaderInteractionEnabled)
+            target.SyncLeaderInteractionEnabled = source.SyncLeaderInteractionEnabled;
+        if (baseline is null || source.CombatLinkEnabled != baseline.CombatLinkEnabled)
+            target.CombatLinkEnabled = source.CombatLinkEnabled;
+        if (baseline is null || source.AutoLimitBreakEnabled != baseline.AutoLimitBreakEnabled)
+            target.AutoLimitBreakEnabled = source.AutoLimitBreakEnabled;
+        if (baseline is null || source.LimitBreakCharacterId != baseline.LimitBreakCharacterId)
+            target.LimitBreakCharacterId = source.LimitBreakCharacterId;
+        if (baseline is null || source.AutoTankStanceEnabled != baseline.AutoTankStanceEnabled)
+            target.AutoTankStanceEnabled = source.AutoTankStanceEnabled;
+        if (baseline is null || source.SageAutoKardiaOnTank != baseline.SageAutoKardiaOnTank)
+            target.SageAutoKardiaOnTank = source.SageAutoKardiaOnTank;
+        if (baseline is null || source.FollowerBmrAutoOnLinkStart != baseline.FollowerBmrAutoOnLinkStart)
+            target.FollowerBmrAutoOnLinkStart = source.FollowerBmrAutoOnLinkStart;
+        if (baseline is null || source.AutoBarrierLeaderEnabled != baseline.AutoBarrierLeaderEnabled)
+            target.AutoBarrierLeaderEnabled = source.AutoBarrierLeaderEnabled;
+        if (baseline is null || source.KeepCombatRangeEnabled != baseline.KeepCombatRangeEnabled)
+            target.KeepCombatRangeEnabled = source.KeepCombatRangeEnabled;
+        if (baseline is null || source.BossModRole != baseline.BossModRole)
+            target.BossModRole = source.BossModRole;
+        if (baseline is null || source.BmrRoleCombatDistanceEnabled != baseline.BmrRoleCombatDistanceEnabled)
+            target.BmrRoleCombatDistanceEnabled = source.BmrRoleCombatDistanceEnabled;
+        if (baseline is null || source.BmrTankCombatDistance != baseline.BmrTankCombatDistance)
+            target.BmrTankCombatDistance = source.BmrTankCombatDistance;
+        if (baseline is null || source.BmrHealerCombatDistance != baseline.BmrHealerCombatDistance)
+            target.BmrHealerCombatDistance = source.BmrHealerCombatDistance;
+        if (baseline is null || source.BmrMeleeCombatDistance != baseline.BmrMeleeCombatDistance)
+            target.BmrMeleeCombatDistance = source.BmrMeleeCombatDistance;
+        if (baseline is null || source.BmrRangedCombatDistance != baseline.BmrRangedCombatDistance)
+            target.BmrRangedCombatDistance = source.BmrRangedCombatDistance;
+        if (baseline is null || source.UseBossModReborn != baseline.UseBossModReborn)
+            target.UseBossModReborn = source.UseBossModReborn;
+        if (baseline is null || source.UseRotationSolverReborn != baseline.UseRotationSolverReborn)
+            target.UseRotationSolverReborn = source.UseRotationSolverReborn;
+        if (baseline is null || source.DeepDungeonCombatDelaySeconds != baseline.DeepDungeonCombatDelaySeconds)
+            target.DeepDungeonCombatDelaySeconds = source.DeepDungeonCombatDelaySeconds;
+        if (baseline is null || Math.Abs(source.CombatStopDelaySeconds - baseline.CombatStopDelaySeconds) > 0.001f)
+            target.CombatStopDelaySeconds = source.CombatStopDelaySeconds;
+        if (baseline is null || source.OccultAethernetSyncEnabled != baseline.OccultAethernetSyncEnabled)
+            target.OccultAethernetSyncEnabled = source.OccultAethernetSyncEnabled;
+        if (baseline is null || source.SyncReturnEnabled != baseline.SyncReturnEnabled)
+            target.SyncReturnEnabled = source.SyncReturnEnabled;
+        if (baseline is null || source.SyncDutyCommenceEnabled != baseline.SyncDutyCommenceEnabled)
+            target.SyncDutyCommenceEnabled = source.SyncDutyCommenceEnabled;
+        if (baseline is null || source.LinkedRouletteId != baseline.LinkedRouletteId)
+            target.LinkedRouletteId = source.LinkedRouletteId;
+        if (baseline is null || source.LinkedRouletteRuns != baseline.LinkedRouletteRuns)
+            target.LinkedRouletteRuns = source.LinkedRouletteRuns;
+        if (baseline is null || source.SyncTeleportInvitationEnabled != baseline.SyncTeleportInvitationEnabled)
+            target.SyncTeleportInvitationEnabled = source.SyncTeleportInvitationEnabled;
+        if (baseline is null || source.SyncRegularTeleportEnabled != baseline.SyncRegularTeleportEnabled)
+            target.SyncRegularTeleportEnabled = source.SyncRegularTeleportEnabled;
+        if (baseline is null || source.SyncCityAethernetEnabled != baseline.SyncCityAethernetEnabled)
+            target.SyncCityAethernetEnabled = source.SyncCityAethernetEnabled;
+        if (baseline is null || source.SyncResidentialAethernetEnabled != baseline.SyncResidentialAethernetEnabled)
+            target.SyncResidentialAethernetEnabled = source.SyncResidentialAethernetEnabled;
+        if (baseline is null || source.SyncZoneBoundaryEnabled != baseline.SyncZoneBoundaryEnabled)
+            target.SyncZoneBoundaryEnabled = source.SyncZoneBoundaryEnabled;
+        if (baseline is null || source.SyncFreeCompanyEstateEnabled != baseline.SyncFreeCompanyEstateEnabled)
+            target.SyncFreeCompanyEstateEnabled = source.SyncFreeCompanyEstateEnabled;
+        if (baseline is null || source.AutoOpenNearbyTreasureEnabled != baseline.AutoOpenNearbyTreasureEnabled)
+            target.AutoOpenNearbyTreasureEnabled = source.AutoOpenNearbyTreasureEnabled;
+        if (baseline is null || source.RoleBasedFpsEnabled != baseline.RoleBasedFpsEnabled)
+            target.RoleBasedFpsEnabled = source.RoleBasedFpsEnabled;
+        if (baseline is null || source.LeaderFpsLimit != baseline.LeaderFpsLimit)
+            target.LeaderFpsLimit = source.LeaderFpsLimit;
+        if (baseline is null || source.FollowerFpsLimit != baseline.FollowerFpsLimit)
+            target.FollowerFpsLimit = source.FollowerFpsLimit;
+        if (baseline is null || source.Language != baseline.Language)
+            target.Language = source.Language;
+        if (baseline is null || source.ShowChatMessages != baseline.ShowChatMessages)
+            target.ShowChatMessages = source.ShowChatMessages;
+        if (baseline is null || Math.Abs(source.WindowBackgroundOpacity - baseline.WindowBackgroundOpacity) > 0.001f)
+            target.WindowBackgroundOpacity = source.WindowBackgroundOpacity;
+        if (baseline is null || Math.Abs(source.CompactWindowBackgroundOpacity - baseline.CompactWindowBackgroundOpacity) > 0.001f)
+            target.CompactWindowBackgroundOpacity = source.CompactWindowBackgroundOpacity;
+        if (baseline is null || source.CompactMainMenu != baseline.CompactMainMenu)
+            target.CompactMainMenu = source.CompactMainMenu;
+        if (baseline is null ? !string.IsNullOrWhiteSpace(source.LocalLinkKey) : source.LocalLinkKey != baseline.LocalLinkKey)
+            target.LocalLinkKey = source.LocalLinkKey;
     }
 
     public void Dispose() => mutex.Dispose();
 
     private sealed class SharedDocument
     {
+        [System.Text.Json.Serialization.JsonRequired]
         public long Revision { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public Guid? RecoveryGeneration { get; set; }
+        [System.Text.Json.Serialization.JsonRequired]
         public Configuration Configuration { get; set; } = new();
     }
 }

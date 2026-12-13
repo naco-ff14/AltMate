@@ -50,6 +50,7 @@ public sealed partial class MainWindow
             else if (pairScope) config.PairFollowOverrides.Remove(key);
             else config.CharacterFollowOverrides.Remove(id);
         }
+        DrawSettingScope(pairScope ? SettingScope.PairOnPc : SettingScope.CharacterOnPc);
         if (enabled && profile is not null)
         {
             var resolved = FollowOverrides.Resolve(config, id, pairScope ? leader : 0);

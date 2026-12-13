@@ -3,11 +3,17 @@ using System.Diagnostics;
 using System.Reflection;
 
 FollowRegression.Run();
+FollowOptionsRegression.Run();
+SharedSettingsScopeRegression.Run();
+SharedConfigurationRecoveryRegression.Run();
 CombatRegression.Run();
 SageKardiaRegression.Run();
 LinkedRouletteRegression.Run();
 BmrCombatDistanceRegression.Run();
+BmrPresetDistanceCopyRegression.Run();
 SealedAreaTransferRegression.Run();
+LinkedFramePriorityRegression.Run();
+AltMatePerfRegression.Run();
 foreach (var job in new uint[] { 2, 4, 20, 22, 29, 30, 34, 39, 41 })
     Require(BmrRoleDodgePolicy.ForJob(job) == "Small", "melee cushion");
 foreach (var job in new uint[] { 6, 24, 28, 33, 40 })

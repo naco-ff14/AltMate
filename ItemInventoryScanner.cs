@@ -101,6 +101,7 @@ internal sealed unsafe class ItemInventoryScanner : IDisposable
                 nextScanUtc = inventoryChangeFollowUpUtc;
         }
         if (!Plugin.PlayerState.IsLoaded || Plugin.PlayerState.ContentId == 0) return;
+        using var diagnostic = AltMatePerf.Measure(AltMatePerfStage.InventoryScan);
         try
         {
             if (fullScan || characterChanged) ScanCharacterContainers(now);

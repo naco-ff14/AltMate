@@ -367,15 +367,16 @@ public sealed class Plugin : IDalamudPlugin
     {
         if (!configurationSavePending || sharedConfiguration is null ||
             (!wait && DateTime.UtcNow < configurationSaveDueUtc)) return;
+        using var diagnostic = AltMatePerf.Measure(AltMatePerfStage.SharedSave);
         try
         {
             if (!sharedConfiguration.TrySaveMerged(Configuration, sharedSettingsSavePending, out var revision, wait))
             {
-                configurationSaveDueUtc = DateTime.UtcNow.AddMilliseconds(250);
+                configurationSaveDueUtc = DateTime.UtcNow.AddMilliseconds(sharedConfiguration.LastWriteBlockedByUnreadableSharedFile ? 2000 : 250);
                 if (wait)
                 {
                     PluginInterface.SavePluginConfig(Configuration);
-                    Log.Warning("AltMate: shared configuration is busy; pending changes were saved locally.");
+                    Log.Warning("AltMate: shared configuration could not be safely updated; pending changes were saved locally.");
                 }
                 return;
             }

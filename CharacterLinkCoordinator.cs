@@ -482,12 +482,16 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     private void OnFrameworkUpdate(IFramework framework)
     {
+        AltMatePerf.ObserveFramework();
+        using var diagnostic = AltMatePerf.Measure(AltMatePerfStage.LinkUpdate);
         // SmoothFollowの入力は短いTTLを持つ。追従更新が止まれば自動失効するため、
         // フレームごとのStopによる入力の途切れを発生させない。
         // ログアウト・キャラクター選択・エリア切替中は、ゲームオブジェクトや
         // ネイティブUIへ触れる処理を最優先で止める。予約済み操作も持ち越さない。
         if (!IsLocalCharacterReady())
         {
+            linkedFrameStage = LinkedFrameStage.Loading;
+            sealedTransferHold.Reset();
             if (!Plugin.ClientState.IsLoggedIn)
                 StopLinkedRoulette();
             UpdateBmrRoleDodge(false);
@@ -520,7 +524,10 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         // 1秒間は状態送信・ターゲット・ネイティブUI操作を再開しない。
         if (localCharacterReadySinceUtc != default &&
             now - localCharacterReadySinceUtc < TimeSpan.FromSeconds(1))
+        {
+            linkedFrameStage = LinkedFrameStage.Loading;
             return;
+        }
 
         plugin.CheckSharedConfiguration();
         RefreshLeaderBinding();
@@ -552,6 +559,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
         if (!plugin.Configuration.LinkEnabled || runtimeStopped || IsLeader)
         {
+            linkedFrameStage = plugin.Configuration.LinkEnabled && !runtimeStopped && IsLeader ? LinkedFrameStage.Leader : LinkedFrameStage.Idle;
+            sealedTransferHold.Reset();
             dutyFollowTrail.Reset();
             ClearPendingInteraction();
             linkedInteractionConfirmationExpiresUtc = default;
@@ -575,6 +584,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             ResetDutyExitSync();
         if (!TryGetLeader(out var leader, out _))
         {
+            linkedFrameStage = LinkedFrameStage.WaitingForLeader;
+            sealedTransferHold.Reset();
             dutyFollowTrail.Reset();
             ReleaseFollowMovement();
             StopCombatAutomation();
@@ -587,6 +598,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         var currentWorld = Plugin.PlayerState.CurrentWorld.Value.Name.ToString();
         if (!leader.WorldName.Equals(currentWorld, StringComparison.OrdinalIgnoreCase))
         {
+            linkedFrameStage = LinkedFrameStage.OtherWorld;
+            sealedTransferHold.Reset();
             UpdateBmrRoleDodge(false);
             ClearCrossWorldAutomation();
             WorldLinkStatus = $"別ワールドのため連携停止：{currentWorld} / {leader.WorldName}";
@@ -594,38 +607,33 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             return;
         }
         WorldLinkStatus = "同じワールド・連携可能";
-        // A game-issued arrival prompt is independent of who owns navigation.
-        // Check before the vnavmesh early return so a path cannot hide the prompt.
-        if (UpdateSealedAreaTransfer(leader, now))
+        var probes = new LinkedFrameworkProbes(this, leader, now, inStableDutyTerritory);
+        linkedFrameStage = LinkedFramePriority.Resolve(ref probes);
+        switch (linkedFrameStage)
         {
-            UpdateBmrRoleDodge(false);
-            ReleaseFollowMovement();
-            StopCombatAutomation();
-            return;
-        }
-        ObserveDutyFollowTrail(leader);
-        if (inStableDutyTerritory && UpdateDutyExitSync(leader, now))
-        {
-            UpdateBmrRoleDodge(false);
-            return;
-        }
-        UpdateFollowerBmrStartup();
-        SyncLeaderBmrControls(leader);
-        UpdateBmrRoleDodge(inStableDutyTerritory && leader.InDuty &&
-            leader.TerritoryType == Plugin.ClientState.TerritoryType, leader);
-        if (!vnavRecoveryActive && IsVnavMovementRunning() && !lifestreamBusyThisFrame)
-        {
-            smoothFollow.Stop();
-            StopBmrFollow();
-            StopCombatAutomation();
-            followState.Enter(FollowState.Suspended);
-            LastAction = "他のvnavmesh移動の完了待ち";
-            return;
+            case LinkedFrameStage.SealedTransfer:
+                UpdateBmrRoleDodge(false);
+                ReleaseFollowMovement();
+                StopCombatAutomation();
+                LastAction = AreaSyncStatus;
+                return;
+            case LinkedFrameStage.DutyExit:
+                UpdateBmrRoleDodge(false);
+                LastAction = AreaSyncStatus;
+                return;
+            case LinkedFrameStage.ExternalNavigation:
+                smoothFollow.Stop();
+                StopBmrFollow();
+                StopCombatAutomation();
+                followState.Enter(FollowState.Suspended);
+                LastAction = "他のvnavmesh移動の完了待ち";
+                return;
         }
 
         if (IsAutomationSuspended() || cityJumpConfirmed || residentialJumpConfirmed || now < travelHandoffUntilUtc || lifestreamBusyThisFrame || housingMovementActive ||
             leader.TerritoryType != Plugin.ClientState.TerritoryType)
         {
+            linkedFrameStage = LinkedFrameStage.LinkedTravel;
             ReleaseFollowMovement();
             StopCombatAutomation();
         }
@@ -639,6 +647,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         UpdateHousingTravelSync(now);
         if (UpdateFollowerInteraction(now))
         {
+            linkedFrameStage = LinkedFrameStage.Interaction;
             StopBmrFollow();
             StopVnavRecovery();
             return;
@@ -646,10 +655,19 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         // An accepted IPC may become busy only on the next framework tick.
         lifestreamBusyThisFrame |= IsLifestreamBusy() || now < travelHandoffUntilUtc;
         RunFollowerAutomation(leader, now);
+        if (zoneTransitionApproachActive)
+            linkedFrameStage = LinkedFrameStage.BoundaryRoute;
+        else if (lifestreamBusyThisFrame || housingMovementActive || occultSourceApproachActive ||
+            cityJumpConfirmed || residentialJumpConfirmed || pendingGeneralAetheryteId != 0 ||
+            pendingOccultDestinationId != 0)
+            linkedFrameStage = LinkedFrameStage.LinkedTravel;
+        else if (linkedFrameStage == LinkedFrameStage.Follow && (combatAutomationActive || ddPullWaiting))
+            linkedFrameStage = LinkedFrameStage.Combat;
     }
 
     private void DrainReceivedStates()
     {
+        using var diagnostic = AltMatePerf.Measure(AltMatePerfStage.LinkMessages);
         // 異常なパケット集中でも1フレームを占有しないよう上限を設ける。
         for (var count = 0; count < 128 && receivedStates.TryDequeue(out var state); count++)
         {
@@ -1966,8 +1984,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             return false;
 
         var followSettings = EffectiveFollow;
-        var minimum = followSettings.Distance ?? 5f;
-        var maximum = followSettings.MaxDistance ?? minimum;
+        var minimum = followSettings.Distance;
+        var maximum = followSettings.MaxDistance;
         var sample = FollowOverrides.SamplePosition(Plugin.PlayerState.ContentId, leader.ContentId);
         var (index, count) = GetGroundFollowerOrder(leader, now);
         var spacing = FollowController.ResolveGroupSpacing(minimum, maximum, index, count, sample.DistanceFraction);
@@ -2538,7 +2556,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             StopBmrFollow();
             StopVnavRecovery();
             if (pillionAttemptsStartedUtc == default) pillionAttemptsStartedUtc = now;
-            if (EffectiveFollow.MountFallback == true &&
+            if (EffectiveFollow.MountFallback &&
                 now - pillionAttemptsStartedUtc >= TimeSpan.FromSeconds(6) &&
                 now - lastRideUtc >= TimeSpan.FromSeconds(2))
             {
@@ -2561,7 +2579,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 {
                     LastAction = $"相乗り可能条件を待機中（{distance:0.0}m）";
                 }
-                if (EffectiveFollow.MountFallback == true &&
+                if (EffectiveFollow.MountFallback &&
                     pillionAttemptCount >= 3 && now - pillionAttemptsStartedUtc >= TimeSpan.FromSeconds(4))
                 {
                     if (ExecuteGeneralAction(9))
@@ -2595,8 +2613,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         }
 
         var followSettings = EffectiveFollow;
-        var minSpacing = followSettings.Distance ?? 5f;
-        var maxSpacing = followSettings.MaxDistance ?? minSpacing;
+        var minSpacing = followSettings.Distance;
+        var maxSpacing = followSettings.MaxDistance;
         var positionSample = FollowOverrides.SamplePosition(Plugin.PlayerState.ContentId, leader.ContentId);
         var spacing = minSpacing + (maxSpacing - minSpacing) * positionSample.DistanceFraction;
         if (!leader.Flying || !Plugin.Condition[ConditionFlag.Mounted] || Plugin.Condition[ConditionFlag.InFlight])
@@ -2916,7 +2934,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         float distance, float spacing, DateTime now)
     {
         var tick = Environment.TickCount64;
-        if (EffectiveFollow.Recovery != true || !IsVnavmeshLoaded)
+        if (!EffectiveFollow.Recovery || !IsVnavmeshLoaded)
         {
             StopVnavRecovery();
             return false;
