@@ -342,6 +342,11 @@ internal sealed class SharedConfigurationStore : IDisposable
         target.AutoBarrierLeaderEnabled = incoming.AutoBarrierLeaderEnabled;
         target.KeepCombatRangeEnabled = incoming.KeepCombatRangeEnabled;
         target.BossModRole = incoming.BossModRole;
+        target.BmrRoleCombatDistanceEnabled = incoming.BmrRoleCombatDistanceEnabled;
+        target.BmrTankCombatDistance = incoming.BmrTankCombatDistance;
+        target.BmrHealerCombatDistance = incoming.BmrHealerCombatDistance;
+        target.BmrMeleeCombatDistance = incoming.BmrMeleeCombatDistance;
+        target.BmrRangedCombatDistance = incoming.BmrRangedCombatDistance;
         target.UseBossModReborn = incoming.UseBossModReborn;
         target.UseRotationSolverReborn = incoming.UseRotationSolverReborn;
         target.CombatStopDelaySeconds = incoming.CombatStopDelaySeconds;
@@ -411,6 +416,11 @@ internal sealed class SharedConfigurationStore : IDisposable
         if (current.AutoBarrierLeaderEnabled != baseline.AutoBarrierLeaderEnabled) target.AutoBarrierLeaderEnabled = current.AutoBarrierLeaderEnabled;
         if (current.KeepCombatRangeEnabled != baseline.KeepCombatRangeEnabled) target.KeepCombatRangeEnabled = current.KeepCombatRangeEnabled;
         if (current.BossModRole != baseline.BossModRole) target.BossModRole = current.BossModRole;
+        if (current.BmrRoleCombatDistanceEnabled != baseline.BmrRoleCombatDistanceEnabled) target.BmrRoleCombatDistanceEnabled = current.BmrRoleCombatDistanceEnabled;
+        if (current.BmrTankCombatDistance != baseline.BmrTankCombatDistance) target.BmrTankCombatDistance = current.BmrTankCombatDistance;
+        if (current.BmrHealerCombatDistance != baseline.BmrHealerCombatDistance) target.BmrHealerCombatDistance = current.BmrHealerCombatDistance;
+        if (current.BmrMeleeCombatDistance != baseline.BmrMeleeCombatDistance) target.BmrMeleeCombatDistance = current.BmrMeleeCombatDistance;
+        if (current.BmrRangedCombatDistance != baseline.BmrRangedCombatDistance) target.BmrRangedCombatDistance = current.BmrRangedCombatDistance;
         if (current.UseBossModReborn != baseline.UseBossModReborn) target.UseBossModReborn = current.UseBossModReborn;
         if (current.UseRotationSolverReborn != baseline.UseRotationSolverReborn) target.UseRotationSolverReborn = current.UseRotationSolverReborn;
         if (current.DeepDungeonCombatDelaySeconds != baseline.DeepDungeonCombatDelaySeconds) target.DeepDungeonCombatDelaySeconds = current.DeepDungeonCombatDelaySeconds;

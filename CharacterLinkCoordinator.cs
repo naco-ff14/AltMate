@@ -212,6 +212,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
     {
         SuspendFollowInput();
         runtimeStopped = true;
+        RestoreBmrCombatDistance();
         StopLinkedRoulette();
         ResetFollowerBmrStartup();
         ResetDutyExitSync();
@@ -3201,6 +3202,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     public void Dispose()
     {
+        RestoreBmrCombatDistance();
         DisposeBmrRoleDodge();
         StopBmrFollow();
         if (combatAutomationActive)

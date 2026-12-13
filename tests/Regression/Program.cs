@@ -6,6 +6,7 @@ FollowRegression.Run();
 CombatRegression.Run();
 SageKardiaRegression.Run();
 LinkedRouletteRegression.Run();
+BmrCombatDistanceRegression.Run();
 foreach (var job in new uint[] { 2, 4, 20, 22, 29, 30, 34, 39, 41 })
     Require(BmrRoleDodgePolicy.ForJob(job) == "Small", "melee cushion");
 foreach (var job in new uint[] { 6, 24, 28, 33, 40 })
@@ -71,6 +72,8 @@ try
     a.FollowStartDistance = 12;
     a.SyncJumpEnabled = true;
     a.SageAutoKardiaOnTank = true;
+    a.BmrRoleCombatDistanceEnabled = true;
+    a.BmrHealerCombatDistance = 8f;
     a.BossModRole = BossModCombatRole.MovementAndActions;
     Require(first.TrySaveMerged(a, true, out var revision), "initial save");
     // This client still has the older baseline. Its independent edit must not
@@ -81,6 +84,8 @@ try
     Require(b.FollowStartDistance == 12 && b.Language == "en", "independent settings merge");
     Require(b.SyncJumpEnabled && b.SyncSprintEnabled, "independent movement sync settings merge");
     Require(b.SageAutoKardiaOnTank, "stale client preserves the Sage job setting");
+    Require(b.BmrRoleCombatDistanceEnabled && b.BmrHealerCombatDistance == 8f,
+        "stale client preserves the boss-distance profile");
 
     Require(b.BossModRole == BossModCombatRole.MovementAndActions, "BMR role survives another client's save");
     Require(first.ReloadIfNewer(a, revision, out _), "revision notification reload");

@@ -14,6 +14,7 @@
     <Compile Include="../../SageKardiaPolicy.cs" Link="SageKardiaPolicy.cs" />
     <Compile Include="../../LinkedRouletteSession.cs" Link="LinkedRouletteSession.cs" />
     <Compile Include="../../BmrRoleDodgePolicy.cs" Link="BmrRoleDodgePolicy.cs" />
+    <Compile Include="../../BmrCombatDistance.cs" Link="BmrCombatDistance.cs" />
     <Compile Include="../../FollowStateMachine.cs" Link="FollowStateMachine.cs" />
     <Compile Include="../../LotteryPayment.cs" Link="LotteryPayment.cs" />
     <Compile Include="../../FollowController.cs" Link="FollowController.cs" />
