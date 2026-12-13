@@ -1,5 +1,6 @@
 using System;
 using System.Numerics;
+using System.Collections.Generic;
 
 namespace AltMate;
 
@@ -95,4 +96,143 @@ internal sealed class AethernetEvidence
     internal bool HasJump(long now) => jumpUntil > now;
     internal void Reset() { observedAt = -1; jumpUntil = 0; }
     internal void Consume() => jumpUntil = 0;
+}
+
+// Capture the leader's reported positions without requiring a rendered player object.
+// Only the actual source trail survives into the exit job; destination positions do not.
+internal sealed class ZoneBoundaryEvidence
+{
+    private const int MaxPoints = 128;
+    private const long TrailAge = 24000;
+    private readonly List<(Vector3 Position, long At)> points = new(MaxPoints);
+    private uint area;
+    private long sampleAt = -1;
+    private long directionAt = -1;
+    private Vector3 lastPosition;
+    private Vector2 direction;
+    private bool consistent;
+
+    internal void Reset()
+    {
+        points.Clear();
+        area = 0;
+        sampleAt = directionAt = -1;
+        consistent = false;
+    }
+
+    internal void Observe(uint territory, Vector3 position, long now)
+    {
+        if (territory == 0 || !float.IsFinite(position.LengthSquared()))
+        {
+            Reset();
+            return;
+        }
+        if (sampleAt >= 0 && (territory != area || now < sampleAt || now - sampleAt > 1250 ||
+            Vector3.DistanceSquared(lastPosition, position) > 8f * 8f))
+            Reset();
+        area = territory;
+        while (points.Count > 0 && (now - points[0].At > TrailAge || points.Count >= MaxPoints))
+            points.RemoveAt(0);
+
+        if (points.Count == 0)
+        {
+            directionAt = -1;
+            consistent = false;
+            points.Add((position, now));
+        }
+        else
+        {
+            var delta = position - points[^1].Position;
+            var horizontal = new Vector2(delta.X, delta.Z);
+            if (horizontal.LengthSquared() >= 0.65f * 0.65f)
+            {
+                var heading = Vector2.Normalize(horizontal);
+                consistent = directionAt >= 0 && now - directionAt <= 1250 &&
+                    Vector2.Dot(direction, heading) >= 0.5f;
+                direction = heading;
+                directionAt = now;
+                points.Add((position, now));
+            }
+        }
+        lastPosition = position;
+        sampleAt = now;
+    }
+
+    internal bool TryCreate(uint source, uint destination, long now, out ZoneBoundaryRoute? route)
+    {
+        route = null;
+        if (source == 0 || destination == 0 || source == destination || source != area ||
+            points.Count < 2 || now < sampleAt || now - sampleAt > 12000)
+            return false;
+        var waypoints = new List<Vector3>(points.Count + 2);
+        foreach (var point in points)
+            waypoints.Add(point.Position);
+        if (Vector3.DistanceSquared(waypoints[^1], lastPosition) >= 0.25f * 0.25f)
+            waypoints.Add(lastPosition);
+        // Enter the boundary trigger just beyond the last observed spot, and only
+        // along the confirmed last leg. After a stop/turn, retrace to the real spot
+        // but do not extend it arbitrarily.
+        var recordedCount = waypoints.Count;
+        if (consistent && sampleAt - directionAt <= 1250)
+            waypoints.Add(lastPosition + new Vector3(direction.X, 0, direction.Y) * 6f);
+        route = new ZoneBoundaryRoute(waypoints.ToArray(), recordedCount);
+        return true;
+    }
+}
+
+internal sealed class ZoneBoundaryRoute(Vector3[] points, int recordedCount)
+{
+    private const float JoinDistance = 6f;
+    private const float LeaveDistance = 7f;
+    private int next = -1;
+    internal Vector3 End => points[^1];
+    internal int Count => points.Length;
+
+    internal bool TryGetTarget(Vector3 follower, out Vector3 target)
+    {
+        target = default;
+        if (!float.IsFinite(follower.LengthSquared()) || points.Length < 2) return false;
+
+        if (next < 0)
+        {
+            var nearest = JoinDistance * JoinDistance;
+            // Pick a nearby segment of the real route, not the endpoint across
+            // an obstacle. Progress through the path only in order after joining.
+            for (var i = 1; i < recordedCount; i++)
+            {
+                var distance = DistanceToSegmentSquared(follower, points[i - 1], points[i]);
+                if (distance >= nearest) continue;
+                next = i;
+                nearest = distance;
+            }
+        }
+        if (next < 0) return false;
+        while (next < points.Length && Reached(follower, points[next - 1], points[next]))
+            next++;
+        if (next >= points.Length ||
+            DistanceToSegmentSquared(follower, points[next - 1], points[next]) > LeaveDistance * LeaveDistance)
+            return false;
+
+        target = points[next];
+        return true;
+    }
+
+    private static float DistanceToSegmentSquared(Vector3 position, Vector3 a, Vector3 b)
+    {
+        var segment = b - a;
+        var length = segment.LengthSquared();
+        var t = length > 0.001f ? Math.Clamp(Vector3.Dot(position - a, segment) / length, 0f, 1f) : 0f;
+        return Vector3.DistanceSquared(position, a + t * segment);
+    }
+
+    private static bool Reached(Vector3 position, Vector3 a, Vector3 waypoint)
+    {
+        var offset = position - waypoint;
+        if (offset.LengthSquared() <= 0.44f * 0.44f) return true;
+        var segment = waypoint - a;
+        if (segment.LengthSquared() < 0.001f || offset.LengthSquared() > 1.2f * 1.2f) return false;
+        var heading = Vector3.Normalize(segment);
+        var overshoot = Vector3.Dot(offset, heading);
+        return overshoot >= 0 && (offset - heading * overshoot).LengthSquared() <= 0.6f * 0.6f;
+    }
 }

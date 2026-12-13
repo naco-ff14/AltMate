@@ -183,6 +183,51 @@ internal static class FollowRegression
         config.FollowMaxDistance = 11;
         Check(FollowOverrides.Resolve(config, 4, 1).MaxDistance == 11, "global maximum is retained");
         Check(FollowOverrides.Resolve(config, 2, 1).MaxDistance == 3, "legacy pair distance stays fixed");
-        Console.WriteLine("PASS: follow timing, progress/divergence, transition priority, delayed Aethernet, prediction.");
+        var boundary = new ZoneBoundaryEvidence();
+        var start = new Vector3(0, 2, 0);
+        var turnA = new Vector3(0, 2, 2);
+        var turnB = new Vector3(2, 2, 2);
+        var exit = new Vector3(4, 2, 2);
+        boundary.Observe(101, start, 100);
+        boundary.Observe(101, turnA, 300);
+        boundary.Observe(101, turnB, 500);
+        boundary.Observe(101, exit, 700);
+        Check(boundary.TryCreate(101, 102, 5500, out var boundaryRoute) && boundaryRoute is not null,
+            "recent leader trail survives the loading gap");
+        Check(boundaryRoute!.TryGetTarget(start, out var boundaryTarget) && boundaryTarget == turnA,
+            "a follower behind retraces the first corner, not a shortcut straight toward the guessed exit");
+        Check(boundaryRoute.TryGetTarget(turnA, out boundaryTarget) && boundaryTarget == turnB,
+            "follow the second waypoint in order");
+        Check(boundaryRoute.TryGetTarget(turnB, out boundaryTarget) && boundaryTarget == exit,
+            "walk along the actual final approach");
+        Check(boundaryRoute.TryGetTarget(exit, out boundaryTarget) && boundaryTarget == exit + new Vector3(6, 0, 0),
+            "cross only along the confirmed last segment");
+        Check(!boundaryRoute.TryGetTarget(exit + new Vector3(6, 0, 0), out _),
+            "an already traversed trail never causes a turn back");
+        Check(boundary.TryCreate(101, 102, 5600, out var newRoute) && newRoute is not null &&
+            !newRoute.TryGetTarget(exit + new Vector3(0, 8, 0), out _),
+            "do not join a guessed path from a different floor");
+        Check(boundary.TryCreate(101, 102, 5600, out var guessedEnd) && guessedEnd is not null &&
+            !guessedEnd.TryGetTarget(exit + new Vector3(7, 0, 0), out _),
+            "a follower cannot bootstrap the route from the speculative extension");
+        Check(!boundary.TryCreate(101, 101, 5600, out _), "no boundary job in the same area");
+        Check(!boundary.TryCreate(999, 102, 5600, out _), "a track from another source area cannot be reused");
+        Check(!boundary.TryCreate(101, 102, 13000, out _), "expired transition observations are not reused");
+        boundary.Observe(101, exit, 1200);
+        boundary.Observe(101, exit, 1800);
+        boundary.Observe(101, exit, 2300);
+        Check(boundary.TryCreate(101, 102, 2500, out var stoppedRoute) && stoppedRoute?.End == exit,
+            "can still retrace the real route, but never extend a stale direction");
+        boundary.Observe(101, exit + new Vector3(20, 0, 0), 2400);
+        Check(!boundary.TryCreate(101, 102, 2500, out _), "a position jump cannot be used as a breadcrumb");
+        boundary.Observe(102, start, 2600);
+        Check(!boundary.TryCreate(102, 103, 2700, out _), "clear breadcrumbs on territory changes");
+        boundary.Reset();
+        for (var i = 0; i <= 32; ++i)
+            boundary.Observe(105, new Vector3(i * 2, 2, 4), 100 * i);
+        Check(boundary.TryCreate(105, 106, 5900, out var longRoute) && longRoute is not null &&
+            longRoute.TryGetTarget(new Vector3(2, 2, 4), out var firstStep) && firstStep == new Vector3(4, 2, 4),
+            "a follower more than 60 yalms behind can use a nearby confirmed breadcrumb after losing sight");
+        Console.WriteLine("PASS: follow timing, progress/divergence, transition priority, delayed Aethernet, prediction and bounded zone crossing.");
     }
 }

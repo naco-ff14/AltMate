@@ -120,14 +120,14 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
     private uint lastLeaderTravelTerritoryType;
     private uint leaderCityTransitionSourceId;
     private DateTime leaderCityTransitionExpiresUtc;
-    private float lastLeaderTravelX;
-    private float lastLeaderTravelZ;
-    private float lastLeaderMoveDirectionX;
-    private float lastLeaderMoveDirectionZ;
+
+    private readonly ZoneBoundaryEvidence boundaryEvidence = new();
     private uint pendingZoneSourceTerritory;
     private uint pendingZoneTargetTerritory;
-    private float pendingZoneBoundaryX;
-    private float pendingZoneBoundaryZ;
+    private ZoneBoundaryRoute? pendingZoneBoundary;
+    private Vector3 zoneBoundaryLastWaypoint;
+    private float zoneBoundaryBestDistance = float.PositiveInfinity;
+    private long zoneBoundaryProgressAt = -1;
     private DateTime pendingZoneTransitionExpiresUtc;
     private bool zoneTransitionApproachActive;
     private bool leaderTravelBaselineReady;
@@ -1203,12 +1203,14 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         {
             GeneralTravelStatus = "無効";
             leaderTravelBaselineReady = false;
+            boundaryEvidence.Reset();
             travelCoordinator.Cancel(TravelJobKind.CityAethernet);
             ResetZoneBoundaryApproach();
             return;
         }
 
-        if (lastAethernetSampleUtc != leader.ReceivedAtUtc)
+        var newTravelSample = lastAethernetSampleUtc != leader.ReceivedAtUtc;
+        if (newTravelSample)
         {
             lastAethernetSampleUtc = leader.ReceivedAtUtc;
             aethernetEvidence.Observe(leader.TerritoryType,
@@ -1220,8 +1222,6 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             lastLeaderActiveCustomAetheryteId = leader.ActiveCustomAetheryteId;
             lastLeaderResidentialAetheryteId = leader.ActiveResidentialAetheryteId;
             lastLeaderTravelTerritoryType = leader.TerritoryType;
-            lastLeaderTravelX = leader.X;
-            lastLeaderTravelZ = leader.Z;
             leaderTravelBaselineReady = true;
         }
         else
@@ -1240,43 +1240,36 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                     ? lastLeaderActiveCustomAetheryteId
                     : lastLeaderActiveAetheryteId;
                 leaderCityTransitionExpiresUtc = now.AddSeconds(15);
+                ResetZoneBoundaryApproach();
                 if (plugin.Configuration.SyncZoneBoundaryEnabled && pendingGeneralAetheryteId == 0 &&
-                    !leader.InDuty && leader.CastActionId != 5)
+                    pendingHousingWorldId == 0 && !housingMovementActive && !leader.InDuty &&
+                    leader.CastActionId is not (5 or 6) &&
+                    Plugin.ClientState.TerritoryType == lastLeaderTravelTerritoryType)
                 {
-                    if (lastLeaderMoveDirectionX * lastLeaderMoveDirectionX +
-                        lastLeaderMoveDirectionZ * lastLeaderMoveDirectionZ < 0.01f &&
-                        Plugin.ObjectTable.LocalPlayer is { } local)
+                    if (boundaryEvidence.TryCreate(lastLeaderTravelTerritoryType, leader.TerritoryType,
+                            Environment.TickCount64, out var route) && route is not null)
                     {
-                        var fallback = new Vector2(lastLeaderTravelX - local.Position.X,
-                            lastLeaderTravelZ - local.Position.Z);
-                        if (fallback.LengthSquared() > 0.01f)
-                        {
-                            fallback = Vector2.Normalize(fallback);
-                            lastLeaderMoveDirectionX = fallback.X;
-                            lastLeaderMoveDirectionZ = fallback.Y;
-                        }
+                        pendingZoneSourceTerritory = lastLeaderTravelTerritoryType;
+                        pendingZoneTargetTerritory = leader.TerritoryType;
+                        pendingZoneBoundary = route;
+                        pendingZoneTransitionExpiresUtc = now.AddSeconds(45);
+                        travelCoordinator.Schedule(new TravelJob(
+                            TravelJobKind.ZoneBoundary, now, pendingZoneTransitionExpiresUtc,
+                            SourceTerritory: pendingZoneSourceTerritory,
+                            TargetTerritory: pendingZoneTargetTerritory,
+                            TargetPosition: route.End));
+                        Plugin.Log.Debug("[AltMate ZoneBoundary] following {Count} leader waypoints {Source} -> {Destination}",
+                            route.Count, pendingZoneSourceTerritory, pendingZoneTargetTerritory);
                     }
-                    pendingZoneSourceTerritory = lastLeaderTravelTerritoryType;
-                    pendingZoneTargetTerritory = leader.TerritoryType;
-                    pendingZoneBoundaryX = lastLeaderTravelX + lastLeaderMoveDirectionX * 10f;
-                    pendingZoneBoundaryZ = lastLeaderTravelZ + lastLeaderMoveDirectionZ * 10f;
-                    pendingZoneTransitionExpiresUtc = now.AddSeconds(45);
-                    travelCoordinator.Schedule(new TravelJob(
-                        TravelJobKind.ZoneBoundary, now, pendingZoneTransitionExpiresUtc,
-                        SourceTerritory: pendingZoneSourceTerritory,
-                        TargetTerritory: pendingZoneTargetTerritory,
-                        TargetPosition: new Vector3(pendingZoneBoundaryX, 0f, pendingZoneBoundaryZ)));
+                    else
+                    {
+                        GeneralTravelStatus = "エリア境界：リーダーの移動経路を取得できませんでした";
+                        Plugin.Log.Debug("[AltMate ZoneBoundary] uncertain route {Source} -> {Destination}; wait",
+                            lastLeaderTravelTerritoryType, leader.TerritoryType);
+                    }
                 }
             }
 
-            var leaderTravelDistance = Vector2.Distance(
-                new Vector2(lastLeaderTravelX, lastLeaderTravelZ),
-                new Vector2(leader.X, leader.Z));
-            if (!leaderTerritoryChanged && leaderTravelDistance >= 0.5f)
-            {
-                lastLeaderMoveDirectionX = (leader.X - lastLeaderTravelX) / leaderTravelDistance;
-                lastLeaderMoveDirectionZ = (leader.Z - lastLeaderTravelZ) / leaderTravelDistance;
-            }
             if (allowCityAethernet && plugin.Configuration.SyncResidentialAethernetEnabled && leader.ActiveResidentialAetheryteId != 0 &&
                 leader.ActiveResidentialAetheryteId != lastLeaderResidentialAetheryteId)
             {
@@ -1360,8 +1353,13 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         lastLeaderActiveCustomAetheryteId = leader.ActiveCustomAetheryteId;
         lastLeaderResidentialAetheryteId = leader.ActiveResidentialAetheryteId;
         lastLeaderTravelTerritoryType = leader.TerritoryType;
-        lastLeaderTravelX = leader.X;
-        lastLeaderTravelZ = leader.Z;
+
+
+        if (!plugin.Configuration.SyncZoneBoundaryEnabled)
+            boundaryEvidence.Reset();
+        else if (newTravelSample)
+            boundaryEvidence.Observe(leader.TerritoryType, new Vector3(leader.X, leader.Y, leader.Z),
+                Environment.TickCount64);
 
         UpdateZoneBoundaryApproach(leader, now);
 
@@ -1432,13 +1430,39 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         var local = Plugin.ObjectTable.LocalPlayer;
         if (local is null)
             return;
+        if (pendingZoneBoundary is null || !pendingZoneBoundary.TryGetTarget(local.Position, out var waypoint))
+        {
+            smoothFollow.Stop();
+            Plugin.Log.Debug("[AltMate ZoneBoundary] follower outside route {Source} -> {Destination}; stop",
+                pendingZoneSourceTerritory, pendingZoneTargetTerritory);
+            ResetZoneBoundaryApproach();
+            GeneralTravelStatus = "エリア境界：記録経路を横断できませんでした";
+            return;
+        }
+        var tick = Environment.TickCount64;
+        var direction = new Vector3(waypoint.X - local.Position.X, 0, waypoint.Z - local.Position.Z);
+        var remaining = direction.Length();
+        if (zoneBoundaryProgressAt < 0 || waypoint != zoneBoundaryLastWaypoint ||
+            remaining + 0.35f < zoneBoundaryBestDistance)
+        {
+            zoneBoundaryProgressAt = tick;
+            zoneBoundaryBestDistance = remaining;
+            zoneBoundaryLastWaypoint = waypoint;
+        }
+        else if (tick - zoneBoundaryProgressAt >= 4000)
+        {
+            smoothFollow.Stop();
+            Plugin.Log.Debug("[AltMate ZoneBoundary] no progress {Source} -> {Destination}; stop",
+                pendingZoneSourceTerritory, pendingZoneTargetTerritory);
+            ResetZoneBoundaryApproach();
+            GeneralTravelStatus = "エリア境界：経路上で進めないため待機";
+            return;
+        }
         StopBmrFollow();
         StopVnavRecovery();
-        smoothFollow.Follow(new Vector3(
-            pendingZoneBoundaryX - local.Position.X, 0,
-            pendingZoneBoundaryZ - local.Position.Z));
+        smoothFollow.Follow(direction);
         zoneTransitionApproachActive = true;
-        GeneralTravelStatus = "リーダーが通ったエリア境界へ移動中";
+        GeneralTravelStatus = "リーダーの移動経路をたどってエリア境界へ移動中";
     }
 
     private void ResetZoneBoundaryApproach()
@@ -1446,6 +1470,9 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         pendingZoneSourceTerritory = 0;
         pendingZoneTargetTerritory = 0;
         pendingZoneTransitionExpiresUtc = default;
+        pendingZoneBoundary = null;
+        zoneBoundaryProgressAt = -1;
+        zoneBoundaryBestDistance = float.PositiveInfinity;
         zoneTransitionApproachActive = false;
         travelCoordinator.Cancel(TravelJobKind.ZoneBoundary);
     }
@@ -3064,6 +3091,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         Interlocked.Exchange(ref outboundTeleportReady, 0);
         Interlocked.Exchange(ref outboundHousingReady, 0);
         leaderTravelBaselineReady = false;
+        boundaryEvidence.Reset();
         ResetZoneBoundaryApproach();
         queuedLeaderCityAetheryteId = 0;
         queuedLeaderResidentialAetheryteId = 0;
@@ -3104,6 +3132,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         queuedLeaderCityAetheryteId = 0;
         queuedLeaderResidentialAetheryteId = 0;
         leaderTravelBaselineReady = false;
+        boundaryEvidence.Reset();
         ResetZoneBoundaryApproach();
     }
 
