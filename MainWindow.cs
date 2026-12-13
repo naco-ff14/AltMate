@@ -1810,6 +1810,46 @@ public sealed partial class MainWindow : Window
             .GroupBy(x => x.ContentId).Select(x => x.First()).ToArray();
     }
 
+    private void DrawBmrRoleCombatDistance()
+    {
+        if (!ImGui.TreeNode(Loc.L("ロール別のボス戦闘距離（試験）", "Role-based boss distance (experimental)") + "##bmr-role-distance"))
+            return;
+
+        var config = plugin.Configuration;
+        var enabled = config.BmrRoleCombatDistanceEnabled;
+        if (ImGui.Checkbox(Loc.L("フォロワーのボス戦闘距離をロール別に設定",
+                "Use role-based boss distances on followers"), ref enabled))
+        {
+            config.BmrRoleCombatDistanceEnabled = enabled;
+            config.Save();
+        }
+        ImGui.TextWrapped(Loc.L("ボスのターゲットサークル外縁からの距離（y）。回避・誘導を固定せず、BMRの移動に目安を渡すだけです。",
+            "Distance in yalms from the target hitbox. This supplies a preference to BMR without taking over dodging or movement."));
+        if (enabled)
+        {
+            Slider(Loc.L("タンク", "Tank"), config.BmrTankCombatDistance, 1.5f, 2.5f, v => config.BmrTankCombatDistance = v);
+            Slider(Loc.L("ヒーラー", "Healer"), config.BmrHealerCombatDistance, 6f, 18f, v => config.BmrHealerCombatDistance = v);
+            Slider(Loc.L("近接DPS", "Melee DPS"), config.BmrMeleeCombatDistance, 2f, 2.5f, v => config.BmrMeleeCombatDistance = v);
+            Slider(Loc.L("遠隔DPS（物理・魔法）", "Ranged DPS (physical and magical)"), config.BmrRangedCombatDistance, 10f, 22f, v => config.BmrRangedCombatDistance = v);
+            ImGui.TextWrapped(Loc.L("BMRが戦闘移動を担当し、BMRのAIプリセットが未指定のフォロワーに適用します。リーダーの手動操作やAutoDutyは変更しません。",
+                "Applies to followers in BMR combat movement without a BMR AI preset. Does not change the leader's manual movement or AutoDuty."));
+            if (plugin.CharacterLink.BmrCombatDistanceStatus.Length > 0)
+                ImGui.TextWrapped(plugin.CharacterLink.BmrCombatDistanceStatus);
+        }
+        ImGui.TreePop();
+
+        void Slider(string label, float configured, float fallback, float maximum, Action<float> set)
+        {
+            var value = float.IsFinite(configured) ? Math.Clamp(configured, 0.5f, maximum) : fallback;
+            ImGui.SetNextItemWidth(210 * ImGuiHelpers.GlobalScale);
+            if (ImGui.SliderFloat(label, ref value, 0.5f, maximum, "%.1f y"))
+            {
+                set(MathF.Round(value, 1));
+                config.Save();
+            }
+        }
+    }
+
     private void DrawLinkedRoulette()
     {
         if (!ImGui.TreeNode(Loc.L("4人用ルーレット周回（試験）", "Light-party roulette loop (experimental)") + "##linked-roulette"))
@@ -2306,6 +2346,7 @@ public sealed partial class MainWindow : Window
                 if (plugin.CharacterLink.BmrRoleDodgeStatus.Length > 0)
                     ImGui.TextDisabled(plugin.CharacterLink.BmrRoleDodgeStatus);
             }
+            DrawBmrRoleCombatDistance();
             if (syncBmr && plugin.CharacterLink.IsLeader)
             {
                 if (ImGui.Button("BMR AI ON")) plugin.CharacterLink.SetLinkedBmrAi(true);
