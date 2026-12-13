@@ -5,6 +5,7 @@ using Dalamud.Game.DutyState;
 using Dalamud.Plugin.Ipc.Exceptions;
 using FFXIVClientStructs.FFXIV.Client.Enums;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
+using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
 using RouletteSheet = Lumina.Excel.Sheets.ContentRoulette;
 
 namespace AltMate;
@@ -19,6 +20,7 @@ public sealed partial class CharacterLinkCoordinator
     private bool rouletteQueueReady;
     private DateTime rouletteDriverStartDeadlineUtc;
     private bool rouletteOwnsAutoDuty;
+
     private bool rouletteSawAutoDutyStart;
 
     internal bool IsLinkedRouletteRunning => linkedRoulette.Active;
@@ -121,6 +123,8 @@ public sealed partial class CharacterLinkCoordinator
 
     private void ObserveLinkedRouletteCompletion(IDutyStateEventArgs args)
     {
+        ObserveSharedRouletteTrialClear(args.TerritoryType.RowId);
+        // Only the native duty-complete event counts. Individual bosses or combat lulls do not.
         if (linkedRoulette.Cleared(args.TerritoryType.RowId))
         {
             rouletteDeadlineUtc = DateTime.UtcNow.AddMinutes(5);
@@ -266,7 +270,10 @@ public sealed partial class CharacterLinkCoordinator
                     !AllRouletteFollowersReady(members, now, inDuty: true))
                     return;
                 var territory = Plugin.ClientState.TerritoryType;
-                if (!IsDungeon() || !TryStartRouletteAutoDuty(territory))
+                var instanceType = GetCurrentDutyInstanceType();
+                var memberType = GetMatchingDutyMemberType(territory);
+                if (!LinkedRouletteSession.CanRunDuty(memberType, instanceType == InstanceContentType.Dungeon,
+                    instanceType == InstanceContentType.Trial) || !TryStartRouletteAutoDuty(territory))
                 {
                     HaltLinkedRoulette("AutoDutyの対応ルートがない、または別の動作中です。この回は手動で進めてください。",
                         "No usable AutoDuty route, or AutoDuty is busy. Complete this duty manually.");
