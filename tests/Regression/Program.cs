@@ -7,6 +7,7 @@ CombatRegression.Run();
 SageKardiaRegression.Run();
 LinkedRouletteRegression.Run();
 BmrCombatDistanceRegression.Run();
+SealedAreaTransferRegression.Run();
 foreach (var job in new uint[] { 2, 4, 20, 22, 29, 30, 34, 39, 41 })
     Require(BmrRoleDodgePolicy.ForJob(job) == "Small", "melee cushion");
 foreach (var job in new uint[] { 6, 24, 28, 33, 40 })
@@ -74,22 +75,28 @@ try
     a.SageAutoKardiaOnTank = true;
     a.BmrRoleCombatDistanceEnabled = true;
     a.BmrHealerCombatDistance = 8f;
+    a.LinkedRouletteId = 5;
     a.BossModRole = BossModCombatRole.MovementAndActions;
     Require(first.TrySaveMerged(a, true, out var revision), "initial save");
     // This client still has the older baseline. Its independent edit must not
     // overwrite the first client's change during the eventual deferred merge.
     b.Language = "en";
     b.SyncSprintEnabled = true;
+    b.LinkedRouletteRuns = 4;
     Require(second.TrySaveMerged(b, true, out revision), "stale-baseline save");
     Require(b.FollowStartDistance == 12 && b.Language == "en", "independent settings merge");
     Require(b.SyncJumpEnabled && b.SyncSprintEnabled, "independent movement sync settings merge");
     Require(b.SageAutoKardiaOnTank, "stale client preserves the Sage job setting");
     Require(b.BmrRoleCombatDistanceEnabled && b.BmrHealerCombatDistance == 8f,
         "stale client preserves the boss-distance profile");
+    Require(b.LinkedRouletteId == 5 && b.LinkedRouletteRuns == 4,
+        "parallel roulette category and count edits merge independently");
 
     Require(b.BossModRole == BossModCombatRole.MovementAndActions, "BMR role survives another client's save");
     Require(first.ReloadIfNewer(a, revision, out _), "revision notification reload");
     Require(a.Language == "en" && a.FollowStartDistance == 12, "reload contents");
+    Require(a.LinkedRouletteId == 5 && a.LinkedRouletteRuns == 4 && a.SageAutoKardiaOnTank,
+        "job and roulette settings survive a shared reload");
     b.SageAutoKardiaOnTank = false;
     Require(second.TrySaveMerged(b, true, out revision), "disable Sage setting");
     Require(first.ReloadIfNewer(a, revision, out _) && !a.SageAutoKardiaOnTank, "Sage setting can turn off across clients");
