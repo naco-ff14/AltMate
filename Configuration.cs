@@ -53,6 +53,7 @@ public sealed class Configuration : IPluginConfiguration
     public bool AutoLimitBreakEnabled { get; set; }
     public ulong LimitBreakCharacterId { get; set; }
     public bool AutoTankStanceEnabled { get; set; }
+    public bool SageAutoKardiaOnTank { get; set; }
     public bool FollowerBmrAutoOnLinkStart { get; set; }
     public bool AutoBarrierLeaderEnabled { get; set; } = true;
     public bool KeepCombatRangeEnabled { get; set; }
