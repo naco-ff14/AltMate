@@ -594,6 +594,15 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             return;
         }
         WorldLinkStatus = "同じワールド・連携可能";
+        // A game-issued arrival prompt is independent of who owns navigation.
+        // Check before the vnavmesh early return so a path cannot hide the prompt.
+        if (UpdateSealedAreaTransfer(leader, now))
+        {
+            UpdateBmrRoleDodge(false);
+            ReleaseFollowMovement();
+            StopCombatAutomation();
+            return;
+        }
         ObserveDutyFollowTrail(leader);
         if (inStableDutyTerritory && UpdateDutyExitSync(leader, now))
         {
@@ -864,11 +873,6 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             return;
         lastTravelPromptCheckUtc = now;
 
-        if (plugin.Configuration.SyncSealedAreaTransferEnabled &&
-            leader.InDuty && leader.TerritoryType == Plugin.ClientState.TerritoryType &&
-            Plugin.Condition[ConditionFlag.BoundByDuty] && TryAcceptSealedAreaTransfer())
-            return;
-
         if (plugin.Configuration.SyncReturnEnabled && now <= returnConfirmationExpiresUtc)
             TryAcceptReturnConfirmation();
         if (plugin.Configuration.SyncDutyCommenceEnabled &&
@@ -893,6 +897,9 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             plugin.Configuration.SyncLeaderInteractionEnabled &&
             DateTime.UtcNow <= linkedInteractionConfirmationExpiresUtc)
         {
+            // Leave this exact game prompt to its own setting and context checks.
+            if (MatchesSealedAreaTransferPrompt(addon->PromptText->NodeText.ToString()))
+                return;
             if (dutyObjectConfirmationTarget.Length > 0 &&
                 (Plugin.ClientState.TerritoryType != dutyObjectConfirmationTerritory ||
                  !addon->PromptText->NodeText.ToString().Contains(dutyObjectConfirmationTarget,
@@ -1135,28 +1142,6 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         addon->AtkUnitBase.FireCallbackInt(0);
         lastTeleportAcceptUtc = now;
         AreaSyncStatus = "テレポ勧誘を承認";
-    }
-
-    private unsafe bool TryAcceptSealedAreaTransfer()
-    {
-        var addon = (AddonSelectYesno*)Plugin.GameGui.GetAddonByName("SelectYesno").Address;
-        if (addon == null || !addon->AtkUnitBase.IsVisible || addon->PromptText == null ||
-            addon->YesButton == null || !addon->YesButton->IsEnabled)
-            return false;
-
-        const uint sealedAreaTransferPrompt = 102631;
-        var row = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Addon>()
-            .GetRowOrDefault(sealedAreaTransferPrompt);
-        var expected = row?.Text.ToString();
-        var actual = addon->PromptText->NodeText.ToString();
-        if (string.IsNullOrWhiteSpace(expected) ||
-            !string.Concat(actual.Where(c => !char.IsWhiteSpace(c)))
-                .Equals(string.Concat(expected.Where(c => !char.IsWhiteSpace(c))), StringComparison.Ordinal))
-            return false;
-
-        addon->AtkUnitBase.FireCallbackInt(0);
-        AreaSyncStatus = "封鎖空間への強制転送を承認";
-        return true;
     }
 
     private unsafe void TryAcceptPartyInvitation(DateTime now)
