@@ -60,6 +60,11 @@ public sealed class Configuration : IPluginConfiguration
     public bool UseBossModReborn { get; set; } = true;
     public bool SyncBmrControls { get; set; }
     public bool BmrRoleDodgeEnabled { get; set; }
+    public bool BmrRoleCombatDistanceEnabled { get; set; }
+    public float BmrTankCombatDistance { get; set; } = 1.5f;
+    public float BmrHealerCombatDistance { get; set; } = 6f;
+    public float BmrMeleeCombatDistance { get; set; } = 2f;
+    public float BmrRangedCombatDistance { get; set; } = 10f;
     public BossModCombatRole BossModRole { get; set; } = BossModCombatRole.PreserveExisting;
     public bool UseRotationSolverReborn { get; set; } = true;
     public float DeepDungeonCombatDelaySeconds { get; set; } = 3f;
