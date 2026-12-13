@@ -80,3 +80,10 @@ vnavmeshの契約: https://github.com/awgil/ffxiv_navmesh/blob/master/vnavmesh/I
 参照した公開契約:
 - https://github.com/FFXIV-CombatReborn/BossmodReborn/blob/main/BossMod/Framework/IPCProvider.cs
 - https://github.com/FFXIV-CombatReborn/BossmodReborn/blob/main/BossMod/Config/ConfigRoot.cs
+
+## 徒歩の境界連携：出発側だけを使う
+
+- 同じ出発エリアから受信したリーダーの足跡を、次のエリアの位置で置き換える前に記録する。新しいエリアへ先に行ったリーダーの座標には向かわない。
+- エリアが異なる時点でAltMate自身の通常追従・戦闘・復帰経路を解除し、同一出口の移動が確認できた場合にだけ境界連携を継続する。フォロワーが先に最後の足跡を通過していれば逆戻りしない。延長は従来と同じ最大6ヤルム。
+- 出口が判断できない場合は別の方向へ歩かせない。境界の開始・経路がない・進行が止まった理由をログに残す。
+- Dalamudのローカル設定控えは連携の受信時に直接保存せず、別の更新でまとめて保存する。データベースがロックされても連携更新を打ち切らずに再試行する。

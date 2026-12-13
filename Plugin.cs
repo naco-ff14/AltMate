@@ -352,6 +352,8 @@ public sealed class Plugin : IDalamudPlugin
             configurationSaveStartedUtc.AddSeconds(1).Ticks), DateTimeKind.Utc);
     }
 
+    private LocalConfigurationMirrorQueue localConfigurationMirror;
+
     private void FlushPendingConfiguration(IFramework _)
     {
         // Web approval opts this installation in. Persist on the game thread, even with settings closed.
@@ -361,6 +363,7 @@ public sealed class Plugin : IDalamudPlugin
             Configuration.Save();
         }
         FlushPendingConfiguration(wait: false);
+        FlushLocalConfigurationMirror(force: false);
     }
 
     private void FlushPendingConfiguration(bool wait)
@@ -374,13 +377,10 @@ public sealed class Plugin : IDalamudPlugin
             {
                 configurationSaveDueUtc = DateTime.UtcNow.AddMilliseconds(sharedConfiguration.LastWriteBlockedByUnreadableSharedFile ? 2000 : 250);
                 if (wait)
-                {
-                    PluginInterface.SavePluginConfig(Configuration);
-                    Log.Warning("AltMate: shared configuration could not be safely updated; pending changes were saved locally.");
-                }
+                    localConfigurationMirror.Queue(DateTime.UtcNow);
                 return;
             }
-            PluginInterface.SavePluginConfig(Configuration);
+            localConfigurationMirror.Queue(DateTime.UtcNow);
             configurationSavePending = false;
             sharedSettingsSavePending = false;
             CharacterLink?.NotifySharedConfigurationChanged(revision);
@@ -390,13 +390,7 @@ public sealed class Plugin : IDalamudPlugin
             configurationSaveDueUtc = DateTime.UtcNow.AddSeconds(1);
             Log.Warning(exception, "AltMate: configuration save failed; changes remain pending.");
             if (wait)
-            {
-                try { PluginInterface.SavePluginConfig(Configuration); }
-                catch (Exception localException)
-                {
-                    Log.Error(localException, "AltMate: pending configuration could not be saved locally on shutdown.");
-                }
-            }
+                localConfigurationMirror.Queue(DateTime.UtcNow);
         }
     }
 
@@ -409,7 +403,25 @@ public sealed class Plugin : IDalamudPlugin
             ? sharedConfiguration.ReloadIfNewer(Configuration, minimumRevision, out _)
             : sharedConfiguration.Poll(Configuration, out _);
         if (changed)
+            localConfigurationMirror.Queue(DateTime.UtcNow);
+    }
+
+    private void FlushLocalConfigurationMirror(bool force)
+    {
+        var now = DateTime.UtcNow;
+        if ((!force && configurationSavePending) || !localConfigurationMirror.CanFlush(now, force))
+            return;
+        using var diagnostic = AltMatePerf.Measure(AltMatePerfStage.SharedSave);
+        try
+        {
             PluginInterface.SavePluginConfig(Configuration);
+            localConfigurationMirror.Succeeded();
+        }
+        catch (Exception error)
+        {
+            localConfigurationMirror.Retry(now);
+            Log.Warning(error, "AltMate: local configuration copy could not be saved; shared state is unchanged.");
+        }
     }
 
     private static void OnChatMessage(IHandleableChatMessage chatMessage)
@@ -1074,6 +1086,7 @@ public sealed class Plugin : IDalamudPlugin
         Framework.Update -= FlushPendingConfiguration;
         Framework.Update -= CheckPendingBid;
         FlushPendingConfiguration(wait: true);
+        FlushLocalConfigurationMirror(force: true);
         Animations.Dispose();
         CrafterRetainers.Dispose();
         CrafterLeveling.Dispose();

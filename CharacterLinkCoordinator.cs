@@ -560,6 +560,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         if (!plugin.Configuration.LinkEnabled || runtimeStopped || IsLeader)
         {
             linkedFrameStage = plugin.Configuration.LinkEnabled && !runtimeStopped && IsLeader ? LinkedFrameStage.Leader : LinkedFrameStage.Idle;
+            boundaryEvidence.Reset();
             sealedTransferHold.Reset();
             dutyFollowTrail.Reset();
             ClearPendingInteraction();
@@ -607,7 +608,15 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             return;
         }
         WorldLinkStatus = "同じワールド・連携可能";
-        var probes = new LinkedFrameworkProbes(this, leader, now, inStableDutyTerritory);
+        var differentTerritory = leader.TerritoryType != Plugin.ClientState.TerritoryType;
+        if (differentTerritory)
+        {
+            // Retracing an exit is a separate job. Cancel ordinary follow input and
+            // pending AltMate recovery before any planner or external-nav early return.
+            ReleaseFollowMovement();
+            StopCombatAutomation();
+        }
+        var probes = new LinkedFrameworkProbes(this, leader, now, inStableDutyTerritory, differentTerritory);
         linkedFrameStage = LinkedFramePriority.Resolve(ref probes);
         switch (linkedFrameStage)
         {
@@ -760,6 +769,13 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             if (state.ContentId == 0 || state.ContentId == Plugin.PlayerState.ContentId)
                 continue;
             state.ReceivedAtUtc = DateTime.UtcNow;
+            if ((state.Kind is "state" or "faststate") && state.ContentId == plugin.Configuration.LinkLeaderContentId &&
+                state.TerritoryType == Plugin.ClientState.TerritoryType && plugin.Configuration.LinkEnabled &&
+                plugin.Configuration.SyncZoneBoundaryEnabled && !runtimeStopped &&
+                string.Equals(state.WorldName, Plugin.PlayerState.CurrentWorld.Value.Name.ToString(), StringComparison.OrdinalIgnoreCase))
+                boundaryEvidence.ObserveSource(Plugin.ClientState.TerritoryType, state.TerritoryType,
+                    new Vector3(state.X, state.Y, state.Z), Environment.TickCount64,
+                    state.InDuty || state.CastActionId is 5 or 6);
             if (state.Kind == "faststate" && peers.TryGetValue(state.ContentId, out var existing))
                 MergeFastState(existing, state);
             else
@@ -1268,13 +1284,13 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                             SourceTerritory: pendingZoneSourceTerritory,
                             TargetTerritory: pendingZoneTargetTerritory,
                             TargetPosition: route.End));
-                        Plugin.Log.Debug("[AltMate ZoneBoundary] following {Count} leader waypoints {Source} -> {Destination}",
+                        Plugin.Log.Information("[AltMate ZoneBoundary] following {Count} leader waypoints {Source} -> {Destination}",
                             route.Count, pendingZoneSourceTerritory, pendingZoneTargetTerritory);
                     }
                     else
                     {
                         GeneralTravelStatus = "エリア境界：リーダーの移動経路を取得できませんでした";
-                        Plugin.Log.Debug("[AltMate ZoneBoundary] uncertain route {Source} -> {Destination}; wait",
+                        Plugin.Log.Information("[AltMate ZoneBoundary] uncertain route {Source} -> {Destination}; wait",
                             lastLeaderTravelTerritoryType, leader.TerritoryType);
                     }
                 }
@@ -1367,9 +1383,6 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
         if (!plugin.Configuration.SyncZoneBoundaryEnabled)
             boundaryEvidence.Reset();
-        else if (newTravelSample)
-            boundaryEvidence.Observe(leader.TerritoryType, new Vector3(leader.X, leader.Y, leader.Z),
-                Environment.TickCount64);
 
         UpdateZoneBoundaryApproach(leader, now);
 
@@ -1432,7 +1445,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             return;
         }
         if (leader.InDuty || lifestreamBusyThisFrame || pendingGeneralAetheryteId != 0 || queuedLeaderCityAetheryteId != 0 ||
-            queuedLeaderResidentialAetheryteId != 0 || housingMovementActive || IsBlocked())
+            queuedLeaderResidentialAetheryteId != 0 || housingMovementActive || IsBlocked() ||
+            Plugin.Condition.Any(ConditionFlag.BetweenAreas, ConditionFlag.BetweenAreas51))
             return;
         if (!travelCoordinator.CanRun(TravelJobKind.ZoneBoundary, now))
             return;
@@ -1443,7 +1457,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         if (pendingZoneBoundary is null || !pendingZoneBoundary.TryGetTarget(local.Position, out var waypoint))
         {
             smoothFollow.Stop();
-            Plugin.Log.Debug("[AltMate ZoneBoundary] follower outside route {Source} -> {Destination}; stop",
+            Plugin.Log.Information("[AltMate ZoneBoundary] follower outside route {Source} -> {Destination}; stop",
                 pendingZoneSourceTerritory, pendingZoneTargetTerritory);
             ResetZoneBoundaryApproach();
             GeneralTravelStatus = "エリア境界：記録経路を横断できませんでした";
@@ -1462,7 +1476,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         else if (tick - zoneBoundaryProgressAt >= 4000)
         {
             smoothFollow.Stop();
-            Plugin.Log.Debug("[AltMate ZoneBoundary] no progress {Source} -> {Destination}; stop",
+            Plugin.Log.Information("[AltMate ZoneBoundary] no progress {Source} -> {Destination}; stop",
                 pendingZoneSourceTerritory, pendingZoneTargetTerritory);
             ResetZoneBoundaryApproach();
             GeneralTravelStatus = "エリア境界：経路上で進めないため待機";
