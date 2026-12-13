@@ -542,6 +542,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         UpdateNearbyTreasure(now);
         UpdateLimitBreak(now);
         UpdateTankStance(now);
+        UpdateSageKardia(now);
 
         if (!plugin.Configuration.LinkEnabled || runtimeStopped || IsLeader)
         {
@@ -1991,6 +1992,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             return;
         }
         var jobId = Plugin.PlayerState.ClassJob.RowId;
+        if (jobId == SageKardiaPolicy.SageJob && now < sageKardiaAnimationUntilUtc)
+            return;
         if (jobId is not 28 and not 40)
         {
             CombatStatus = "リーダーの戦闘開始待ち（バリア対象外ジョブ）";
