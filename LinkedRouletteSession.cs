@@ -20,6 +20,19 @@ internal sealed class LinkedRouletteSession
     // These five roulette rows have ContentMemberType 2 (Light Party).
     internal static bool IsSupported(byte roulette) => roulette is 1 or 2 or 3 or 5 or 8;
 
+    internal static bool CanRunDuty(uint memberType, bool dungeon, bool trial) =>
+        memberType == 2 && (dungeon || trial);
+
+    internal static bool CanFollowTrialExit(uint sharedTerritory, uint currentTerritory, bool haveCompleteEvent) =>
+        sharedTerritory != 0 && sharedTerritory == currentTerritory && haveCompleteEvent;
+
+    internal static bool HasFourLinkedTrialMembers(IReadOnlyCollection<ulong> members, ulong localId,
+        ulong leaderId, Func<ulong, bool> hasLinkedState) =>
+        localId != 0 && leaderId != 0 && localId != leaderId &&
+        members.Count == 4 && !members.Contains(0ul) && members.Distinct().Count() == 4 &&
+        members.Contains(localId) && members.Contains(leaderId) &&
+        members.All(id => id == localId || hasLinkedState(id));
+
     internal bool Begin(byte roulette, int count, ulong owner, IReadOnlyCollection<ulong> members)
     {
         if (Active || !IsSupported(roulette) || count is < 1 or > MaxRuns ||
