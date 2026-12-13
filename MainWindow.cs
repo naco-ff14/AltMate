@@ -1821,7 +1821,7 @@ public sealed partial class MainWindow : Window
                 "Use role-based boss distances on followers"), ref enabled))
         {
             config.BmrRoleCombatDistanceEnabled = enabled;
-            config.Save();
+            plugin.SaveSharedSettings();
         }
         ImGui.TextWrapped(Loc.L("ボスのターゲットサークル外縁からの距離（y）。回避・誘導を固定せず、BMRの移動に目安を渡すだけです。",
             "Distance in yalms from the target hitbox. This supplies a preference to BMR without taking over dodging or movement."));
@@ -1845,7 +1845,7 @@ public sealed partial class MainWindow : Window
             if (ImGui.SliderFloat(label, ref value, 0.5f, maximum, "%.1f y"))
             {
                 set(MathF.Round(value, 1));
-                config.Save();
+                plugin.SaveSharedSettings();
             }
         }
     }
@@ -1880,13 +1880,13 @@ public sealed partial class MainWindow : Window
         if (ImGui.Combo(Loc.L("ルーレット", "Roulette"), ref option, labels, labels.Length))
         {
             config.LinkedRouletteId = options[option];
-            config.Save();
+            plugin.SaveSharedSettings();
         }
         ImGui.SetNextItemWidth(170 * ImGuiHelpers.GlobalScale);
         if (ImGui.SliderInt(Loc.L("クリア回数", "Clear count"), ref runs, 1, LinkedRouletteSession.MaxRuns))
         {
             config.LinkedRouletteRuns = runs;
-            config.Save();
+            plugin.SaveSharedSettings();
         }
         ImGui.EndDisabled();
         if (link.IsLinkedRouletteRunning)
@@ -2407,7 +2407,7 @@ public sealed partial class MainWindow : Window
                         "Automatically apply Kardia to a tank while linked"), ref sageAutoKardia))
                 {
                     plugin.Configuration.SageAutoKardiaOnTank = sageAutoKardia;
-                    plugin.Configuration.Save();
+                    plugin.SaveSharedSettings();
                 }
                 ImGui.TextWrapped(Loc.L("同じPTのリーダーがタンクなら優先し、そうでなければスタンス中のタンクを優先します。タンクに自分のカルディアが付いていれば付け直しません。",
                     "Prefers the linked leader if they are a tank, otherwise a tank with stance on. Keeps your Kardia on an eligible tank."));
