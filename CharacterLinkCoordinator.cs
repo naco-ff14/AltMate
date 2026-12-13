@@ -186,6 +186,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         TryHookTeleport();
         TryHookDutyObjectInteraction();
         TryStartNetwork();
+        Plugin.DutyState.DutyCompleted += ObserveLinkedRouletteCompletion;
         Plugin.Framework.Update += OnFrameworkUpdate;
     }
 
@@ -211,6 +212,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
     {
         SuspendFollowInput();
         runtimeStopped = true;
+        StopLinkedRoulette();
         ResetFollowerBmrStartup();
         ResetDutyExitSync();
         StopBmrFollow();
@@ -485,6 +487,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         // ネイティブUIへ触れる処理を最優先で止める。予約済み操作も持ち越さない。
         if (!IsLocalCharacterReady())
         {
+            if (!Plugin.ClientState.IsLoggedIn)
+                StopLinkedRoulette();
             UpdateBmrRoleDodge(false);
             ResetForLogout();
             return;
@@ -543,6 +547,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         UpdateLimitBreak(now);
         UpdateTankStance(now);
         UpdateSageKardia(now);
+        UpdateLinkedRoulette(now);
 
         if (!plugin.Configuration.LinkEnabled || runtimeStopped || IsLeader)
         {
@@ -3209,6 +3214,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         dutyObjectInteractionHook?.Disable();
         dutyObjectInteractionHook?.Dispose();
         OnSelectYesnoClosed();
+        StopLinkedRoulette();
+        Plugin.DutyState.DutyCompleted -= ObserveLinkedRouletteCompletion;
         Plugin.Framework.Update -= OnFrameworkUpdate;
         cancellation.Cancel();
         receiver?.Dispose();

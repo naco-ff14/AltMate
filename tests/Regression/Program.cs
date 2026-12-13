@@ -5,6 +5,7 @@ using System.Reflection;
 FollowRegression.Run();
 CombatRegression.Run();
 SageKardiaRegression.Run();
+LinkedRouletteRegression.Run();
 foreach (var job in new uint[] { 2, 4, 20, 22, 29, 30, 34, 39, 41 })
     Require(BmrRoleDodgePolicy.ForJob(job) == "Small", "melee cushion");
 foreach (var job in new uint[] { 6, 24, 28, 33, 40 })
