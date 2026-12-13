@@ -19,6 +19,7 @@
     <Compile Include="../../SealedAreaTransferPolicy.cs" Link="SealedAreaTransferPolicy.cs" />
     <Compile Include="../../LinkedFramePriority.cs" Link="LinkedFramePriority.cs" />
     <Compile Include="../../FollowStateMachine.cs" Link="FollowStateMachine.cs" />
+    <Compile Include="../../LocalConfigurationMirrorQueue.cs" Link="LocalConfigurationMirrorQueue.cs" />
     <Compile Include="../../LotteryPayment.cs" Link="LotteryPayment.cs" />
     <Compile Include="../../FollowController.cs" Link="FollowController.cs" />
     <Compile Include="../../DutyFollowTrail.cs" Link="DutyFollowTrail.cs" />

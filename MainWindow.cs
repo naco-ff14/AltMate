@@ -1865,17 +1865,22 @@ public sealed partial class MainWindow : Window
 
     private void DrawLinkedRoulette()
     {
-        if (!ImGui.TreeNode(Loc.L("4人用ルーレット周回（試験）", "Light-party roulette loop (experimental)") + "##linked-roulette"))
-            return;
-
+        ImGui.Separator();
+        ImGui.TextUnformatted(Loc.L("4人用ルーレット周回（試験）", "Light-party roulette loop (experimental)"));
         DrawSettingScope(SettingScope.SharedOnPc);
         var link = plugin.CharacterLink;
         var config = plugin.Configuration;
         if (!link.IsLeader)
         {
-            ImGui.TextDisabled(Loc.L("設定と開始はリーダー側で行います。", "Configure and start on the leader."));
-            ImGui.TreePop();
+            ImGui.TextWrapped(Loc.L("フォロワー側の画面です。周回の設定・開始・停止は、リーダー側のこのタブで行います。",
+                "This is a follower. Open this tab on the leader to configure, start or stop the loop."));
             return;
+        }
+
+        if (link.LinkedRouletteStatus.Length > 0)
+        {
+            ImGui.TextWrapped(Loc.L("進捗：", "Progress: ") + $"{link.LinkedRouletteProgress}  {link.LinkedRouletteStatus}");
+            ImGui.Spacing();
         }
 
         byte[] options = [5, 8, 1, 2, 3];
@@ -1911,11 +1916,11 @@ public sealed partial class MainWindow : Window
         else if (ImGui.Button(Loc.L("周回開始", "Start roulette loop")))
             link.StartLinkedRoulette(options[option], runs);
 
-        if (link.LinkedRouletteStatus.Length > 0)
-            ImGui.TextWrapped($"{link.LinkedRouletteProgress}  {link.LinkedRouletteStatus}");
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.TextUnformatted(Loc.L("開始前の確認", "Before starting"));
         ImGui.TextWrapped(Loc.L("同じエリアに連携中の4人を揃え、フォロワーの突入承認・自動追従・戦闘連携をONにしてください。攻略とクリア後の退出はリーダーのAutoDutyを使用します。非対応コンテンツでは停止します。",
             "Start with four linked characters in the same area and enable follower commencement, auto-follow and combat linking. The leader's AutoDuty handles supported duties and exits after a clear. Stops on unsupported content."));
-        ImGui.TreePop();
     }
 
     private void DrawCharacterLink()
@@ -1972,6 +1977,25 @@ public sealed partial class MainWindow : Window
         if (linkEnabled && !plugin.CharacterLink.RuntimeStopped)
             ImGui.TextWrapped(Loc.L("このキャラ：", "This character: ") + plugin.CharacterLink.LinkedFrameStatus);
 
+        ImGui.Spacing();
+        if (!ImGui.BeginTabBar("##link-pages"))
+            return;
+
+        if (ImGui.BeginTabItem(Loc.L("連携設定", "Link settings") + "###link-settings"))
+        {
+            DrawCharacterLinkSettings();
+            ImGui.EndTabItem();
+        }
+        if (ImGui.BeginTabItem(Loc.L("ルーレット周回", "Roulette loop") + "###link-roulette"))
+        {
+            DrawLinkedRoulette();
+            ImGui.EndTabItem();
+        }
+        ImGui.EndTabBar();
+    }
+
+    private void DrawCharacterLinkSettings()
+    {
         var connectedLeader = plugin.CharacterLink.Peers.FirstOrDefault(x =>
             x.ContentId == plugin.Configuration.LinkLeaderContentId);
         var currentLeader = connectedLeader is not null
@@ -2230,7 +2254,6 @@ public sealed partial class MainWindow : Window
             }
             ImGui.TextDisabled(Loc.IsEnglish ? "Only followers currently connected to the leader accept these prompts." : "リーダーへ接続中のフォロワーだけが、PT招待・コンテンツ突入・テレポ勧誘を承認します。");
             ImGui.TextDisabled($"{Loc.T("Status")}：{Loc.Status(GetDisplayedStatus(plugin.CharacterLink.AreaSyncStatus, x => x.AreaSyncStatus))}");
-            DrawLinkedRoulette();
         }
 
         if (ImGui.CollapsingHeader(Loc.L("NPC・オブジェクト操作", "NPC and object interaction") + "##link-interaction"))

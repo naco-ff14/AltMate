@@ -158,6 +158,18 @@ internal sealed class ZoneBoundaryEvidence
         sampleAt = now;
     }
 
+    internal void ObserveSource(uint followerTerritory, uint sampleTerritory, Vector3 position, long now, bool nonWalking)
+    {
+        // Consume source samples before the peer's latest coordinates can be replaced
+        // by an unrelated destination from the next packet in the same frame.
+        if (sampleTerritory == 0 || sampleTerritory != followerTerritory)
+            return;
+        if (nonWalking)
+            Reset();
+        else
+            Observe(sampleTerritory, position, now);
+    }
+
     internal bool TryCreate(uint source, uint destination, long now, out ZoneBoundaryRoute? route)
     {
         route = null;
@@ -193,6 +205,15 @@ internal sealed class ZoneBoundaryRoute(Vector3[] points, int recordedCount)
         target = default;
         if (!float.IsFinite(follower.LengthSquared()) || points.Length < 2) return false;
 
+        if (next < 0 && IsAheadOnExitLeg(follower, out var onExtension))
+        {
+            // A follower can already be ahead of the last breadcrumb when the first
+            // destination packet arrives. Never send it backward to that breadcrumb.
+            if (!onExtension)
+                return false;
+            next = recordedCount;
+        }
+
         if (next < 0)
         {
             var nearest = JoinDistance * JoinDistance;
@@ -215,6 +236,31 @@ internal sealed class ZoneBoundaryRoute(Vector3[] points, int recordedCount)
 
         target = points[next];
         return true;
+    }
+
+    private bool IsAheadOnExitLeg(Vector3 follower, out bool onExtension)
+    {
+        onExtension = false;
+        if (recordedCount < 2)
+            return false;
+        var last = points[recordedCount - 1];
+        var hasExtension = points.Length > recordedCount;
+        var leg = hasExtension ? points[recordedCount] - last : last - points[recordedCount - 2];
+        var horizontal = new Vector2(leg.X, leg.Z);
+        if (horizontal.LengthSquared() < 0.001f)
+            return false;
+
+        var heading = Vector2.Normalize(horizontal);
+        var offset = follower - last;
+        var flat = new Vector2(offset.X, offset.Z);
+        var along = Vector2.Dot(flat, heading);
+        if (along <= 0.12f || MathF.Abs(offset.Y) > 1.25f ||
+            (flat - heading * along).LengthSquared() > 0.9f * 0.9f)
+            return false;
+
+        if (hasExtension && along <= horizontal.Length())
+            onExtension = true;
+        return hasExtension || along > 1.2f;
     }
 
     private static float DistanceToSegmentSquared(Vector3 position, Vector3 a, Vector3 b)

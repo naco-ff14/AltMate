@@ -23,7 +23,7 @@ public sealed partial class CharacterLinkCoordinator
     };
 
     private readonly struct LinkedFrameworkProbes(
-        CharacterLinkCoordinator owner, LinkedCharacterState leader, DateTime now, bool stableDuty) : ILinkedFrameProbes
+        CharacterLinkCoordinator owner, LinkedCharacterState leader, DateTime now, bool stableDuty, bool differentTerritory) : ILinkedFrameProbes
     {
         public bool TrySealedTransfer() => owner.UpdateSealedAreaTransfer(leader, now);
 
@@ -35,6 +35,11 @@ public sealed partial class CharacterLinkCoordinator
 
         public void PrepareCombatBackend()
         {
+            if (differentTerritory)
+            {
+                owner.UpdateBmrRoleDodge(false);
+                return;
+            }
             owner.UpdateFollowerBmrStartup();
             owner.SyncLeaderBmrControls(leader);
             owner.UpdateBmrRoleDodge(stableDuty && leader.InDuty &&
