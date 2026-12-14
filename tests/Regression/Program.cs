@@ -4,6 +4,7 @@ using System.Reflection;
 
 FollowRegression.Run();
 ZoneFollowHandoffRegression.Run();
+DutySectionFollowRegression.Run();
 FollowOptionsRegression.Run();
 SharedSettingsScopeRegression.Run();
 SharedConfigurationRecoveryRegression.Run();

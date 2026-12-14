@@ -13,6 +13,7 @@ public sealed partial class CharacterLinkCoordinator
         LinkedFrameStage.WaitingForLeader => Loc.L("リーダーからの状態更新待ち", "Waiting for a fresh leader status"),
         LinkedFrameStage.OtherWorld => Loc.L("別ワールドのため待機", "Waiting: leader is in another world"),
         LinkedFrameStage.SealedTransfer or LinkedFrameStage.DutyExit => Loc.Status(AreaSyncStatus),
+        LinkedFrameStage.DutySection => Loc.Status(LastAction),
         LinkedFrameStage.ExternalNavigation => Loc.L("他のvnavmesh移動の完了待ち", "Waiting for another vnavmesh movement"),
         LinkedFrameStage.LinkedTravel => Loc.L("転送・別エリア移動を優先", "Prioritizing travel or zone transition"),
         LinkedFrameStage.BoundaryRoute => Loc.L("リーダーが通った境界まで移動中", "Retracing the leader's route to the zone boundary"),
@@ -32,6 +33,8 @@ public sealed partial class CharacterLinkCoordinator
             owner.ObserveDutyFollowTrail(leader);
             return stableDuty && owner.UpdateDutyExitSync(leader, now);
         }
+
+        public bool TryDutySection() => owner.UpdateDutySectionFollow(leader, now);
 
         public void PrepareCombatBackend()
         {

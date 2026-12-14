@@ -173,8 +173,16 @@ internal sealed class ZoneBoundaryEvidence
     internal bool TryCreate(uint source, uint destination, long now, out ZoneBoundaryRoute? route)
     {
         route = null;
-        if (source == 0 || destination == 0 || source == destination || source != area ||
-            points.Count < 2 || now < sampleAt || now - sampleAt > 12000)
+        if (source == 0 || destination == 0 || source == destination)
+            return false;
+        return TryCreateFromRecordedTrail(source, now, out route);
+    }
+
+    // An independently confirmed same-duty load can also use the old trail.
+    internal bool TryCreateFromRecordedTrail(uint source, long now, out ZoneBoundaryRoute? route)
+    {
+        route = null;
+        if (source == 0 || source != area || points.Count < 2 || now < sampleAt || now - sampleAt > 12000)
             return false;
         var waypoints = new List<Vector3>(points.Count + 2);
         foreach (var point in points)
