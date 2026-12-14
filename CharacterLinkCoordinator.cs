@@ -212,6 +212,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
     {
         SuspendFollowInput();
         runtimeStopped = true;
+        ResetDutySectionReceiver();
         if (pendingZoneTargetTerritory != 0)
             ResetZoneBoundaryApproach();
         RestoreBmrCombatDistance();
@@ -490,7 +491,9 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         // フレームごとのStopによる入力の途切れを発生させない。
         // ログアウト・キャラクター選択・エリア切替中は、ゲームオブジェクトや
         // ネイティブUIへ触れる処理を最優先で止める。予約済み操作も持ち越さない。
-        if (!IsLocalCharacterReady())
+        var localReady = IsLocalCharacterReady();
+        ObserveLocalDutySection(localReady);
+        if (!localReady)
         {
             linkedFrameStage = LinkedFrameStage.Loading;
             sealedTransferHold.Reset();
@@ -563,6 +566,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         {
             linkedFrameStage = plugin.Configuration.LinkEnabled && !runtimeStopped && IsLeader ? LinkedFrameStage.Leader : LinkedFrameStage.Idle;
             boundaryEvidence.Reset();
+            ResetDutySectionReceiver();
             if (pendingZoneTargetTerritory != 0)
                 ResetZoneBoundaryApproach();
             sealedTransferHold.Reset();
@@ -633,6 +637,9 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             case LinkedFrameStage.DutyExit:
                 UpdateBmrRoleDodge(false);
                 LastAction = AreaSyncStatus;
+                return;
+            case LinkedFrameStage.DutySection:
+                UpdateBmrRoleDodge(false);
                 return;
             case LinkedFrameStage.ExternalNavigation:
                 smoothFollow.Stop();
@@ -780,6 +787,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 boundaryEvidence.ObserveSource(Plugin.ClientState.TerritoryType, state.TerritoryType,
                     new Vector3(state.X, state.Y, state.Z), Environment.TickCount64,
                     state.InDuty || state.CastActionId is 5 or 6);
+            ObserveLeaderDutySectionPacket(state);
             if (state.Kind == "faststate" && peers.TryGetValue(state.ContentId, out var existing))
                 MergeFastState(existing, state);
             else
@@ -824,6 +832,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         target.AutoFollow = fast.AutoFollow;
         target.Flying = fast.Flying;
         target.InDuty = fast.InDuty;
+        target.DutySectionGeneration = fast.DutySectionGeneration;
+        target.DutySectionLoading = fast.DutySectionLoading;
         target.CastActionType = fast.CastActionType;
         target.CastActionId = fast.CastActionId;
         target.ReceivedAtUtc = fast.ReceivedAtUtc;
@@ -1458,27 +1468,33 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         var local = Plugin.ObjectTable.LocalPlayer;
         if (local is null)
             return;
-        var position = local.Position;
+        DriveBoundaryRoute(pendingZoneBoundary, local.Position);
+    }
+
+    private void DriveBoundaryRoute(ZoneBoundaryRoute? route, Vector3 position)
+    {
         if (UpdateBoundaryRejoin(position))
             return;
-        if (pendingZoneBoundary is null)
+        if (route is null)
         {
-            StopBoundaryWithStatus("エリア境界：記録経路がありません", "missing route");
+            StopBoundaryWithStatus(BoundaryPrefix + "記録経路がありません", "missing route");
             return;
         }
-        if (pendingZoneBoundary.TryGetTarget(position, out var waypoint))
+        if (route.TryGetTarget(position, out var waypoint))
         {
-            FollowBoundaryWaypoint(position, waypoint, "リーダーの移動経路をたどってエリア境界へ移動中");
+            FollowBoundaryWaypoint(position, waypoint, activeDutySection is null
+                ? "リーダーの移動経路をたどってエリア境界へ移動中"
+                : "ID内の区画移動：リーダーが通った出口へ移動中");
             return;
         }
-        if (!boundaryRejoinAttempted && pendingZoneBoundary.TryGetRejoinPoint(position, out var joinPoint))
+        if (!boundaryRejoinAttempted && route.TryGetRejoinPoint(position, out var joinPoint))
         {
             if (TryStartBoundaryRejoin(position, joinPoint))
                 return;
-            StopBoundaryWithStatus("エリア境界：経路への合流にはvnavmeshの地上経路が必要です", "rejoin planner unavailable");
+            StopBoundaryWithStatus(BoundaryPrefix + "経路への合流にはvnavmeshの地上経路が必要です", "rejoin planner unavailable");
             return;
         }
-        StopBoundaryWithStatus("エリア境界：記録経路を横断できませんでした", "no remaining reachable route");
+        StopBoundaryWithStatus(BoundaryPrefix + "記録経路を横断できませんでした", "no remaining reachable route");
     }
 
     private void FollowBoundaryWaypoint(Vector3 position, Vector3 waypoint, string status)
@@ -1495,7 +1511,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         }
         else if (tick - zoneBoundaryProgressAt >= 4000)
         {
-            StopBoundaryWithStatus("エリア境界：経路上で進めないため待機", "no progress");
+            StopBoundaryWithStatus(BoundaryPrefix + "経路上で進めないため待機", "no progress");
             return;
         }
         StopBmrFollow();
@@ -1508,6 +1524,15 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
     private void StopBoundaryWithStatus(string status, string reason)
     {
         smoothFollow.Stop();
+        if (activeDutySection is { } section)
+        {
+            section.Stop();
+            ClearBoundaryRejoin();
+            zoneTransitionApproachActive = false;
+            dutySectionWaitReason = GeneralTravelStatus = status;
+            Plugin.Log.Information("[AltMate DutySection] {Reason}; waiting for follower arrival", reason);
+            return;
+        }
         Plugin.Log.Information("[AltMate ZoneBoundary] {Reason} {Source} -> {Destination}; stop",
             reason, pendingZoneSourceTerritory, pendingZoneTargetTerritory);
         ResetZoneBoundaryApproach();
@@ -2191,6 +2216,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 RidingPillion = Plugin.Condition[ConditionFlag.RidingPillion],
                 Flying = Plugin.Condition[ConditionFlag.InFlight],
                 InDuty = Plugin.Condition[ConditionFlag.BoundByDuty],
+                DutySectionGeneration = localDutySectionSignal.Generation,
+                DutySectionLoading = localDutySectionLoading,
                 CastActionType = local.CastActionType,
                 CastActionId = local.CastActionId,
                 ActiveAetheryteId = GetLifestreamId("Lifestream.GetActiveAetheryte"),
@@ -2246,6 +2273,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 RidingPillion = Plugin.Condition[ConditionFlag.RidingPillion],
                 Flying = Plugin.Condition[ConditionFlag.InFlight],
                 InDuty = Plugin.Condition[ConditionFlag.BoundByDuty],
+                DutySectionGeneration = localDutySectionSignal.Generation,
+                DutySectionLoading = localDutySectionLoading,
                 CastActionType = local.CastActionType,
                 CastActionId = local.CastActionId,
             };
@@ -3095,6 +3124,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     private void ResetForLogout()
     {
+        if (!Plugin.ClientState.IsLoggedIn)
+            ResetDutySectionReceiver();
         SuspendFollowInput();
         dutyFollowTrail.Reset();
         ResetFollowerBmrStartup();
@@ -3155,6 +3186,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     private void ClearCrossWorldAutomation()
     {
+        ResetDutySectionReceiver();
         dutyFollowTrail.Reset();
         ResetDutyExitSync();
         ResetMovementObservation();
@@ -3308,6 +3340,8 @@ public sealed class LinkedCharacterState
     public bool RidingPillion { get; set; }
     public bool Flying { get; set; }
     public bool InDuty { get; set; }
+    public uint DutySectionGeneration { get; set; }
+    public bool DutySectionLoading { get; set; }
     public byte CastActionType { get; set; }
     public uint CastActionId { get; set; }
     public uint ActiveAetheryteId { get; set; }

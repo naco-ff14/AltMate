@@ -4,7 +4,7 @@ namespace AltMate;
 
 internal enum LinkedFrameStage
 {
-    Idle, Loading, Leader, WaitingForLeader, OtherWorld, SealedTransfer, DutyExit,
+    Idle, Loading, Leader, WaitingForLeader, OtherWorld, SealedTransfer, DutyExit, DutySection,
     ExternalNavigation, LinkedTravel, BoundaryRoute, Interaction, Combat, Follow,
 }
 
@@ -12,6 +12,7 @@ internal interface ILinkedFrameProbes
 {
     bool TrySealedTransfer();
     bool TryDutyExit();
+    bool TryDutySection();
     void PrepareCombatBackend();
     bool ExternalNavigationOwnsMovement();
 }
@@ -26,6 +27,8 @@ internal static class LinkedFramePriority
             return LinkedFrameStage.SealedTransfer;
         if (probes.TryDutyExit())
             return LinkedFrameStage.DutyExit;
+        if (probes.TryDutySection())
+            return LinkedFrameStage.DutySection;
         probes.PrepareCombatBackend();
         return probes.ExternalNavigationOwnsMovement() ? LinkedFrameStage.ExternalNavigation : LinkedFrameStage.Follow;
     }

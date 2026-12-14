@@ -22,14 +22,22 @@ internal static class LinkedFramePriorityRegression
 
         var stageOne = new Probe(false, LinkedRouletteSession.CanFollowTrialExit(1048, 1048, false), false);
         Check(LinkedFramePriority.Resolve(ref stageOne) == LinkedFrameStage.Follow &&
-            stageOne.Calls.SequenceEqual(new[] { "transfer", "exit", "combat", "external" }),
+            stageOne.Calls.SequenceEqual(new[] { "transfer", "exit", "section", "combat", "external" }),
             "between Ultima phases: no native clear means no linked exit");
         var cleared = new Probe(false, LinkedRouletteSession.CanFollowTrialExit(1048, 1048, true), true);
         Check(LinkedFramePriority.Resolve(ref cleared) == LinkedFrameStage.DutyExit &&
             cleared.Calls.SequenceEqual(new[] { "transfer", "exit" }), "real clear and linked departure outrank vnavmesh");
+        var section = new Probe(false, false, true, section: true);
+        Check(LinkedFramePriority.Resolve(ref section) == LinkedFrameStage.DutySection &&
+            section.Calls.SequenceEqual(new[] { "transfer", "exit", "section" }),
+            "the same-duty section handoff prevents ordinary combat and movement setup");
+        var bothSectionAndExit = new Probe(false, true, true, section: true);
+        Check(LinkedFramePriority.Resolve(ref bothSectionAndExit) == LinkedFrameStage.DutyExit &&
+            bothSectionAndExit.Calls.SequenceEqual(new[] { "transfer", "exit" }),
+            "confirmed native departure beats a section handoff");
         var navigates = new Probe(false, false, true);
         Check(LinkedFramePriority.Resolve(ref navigates) == LinkedFrameStage.ExternalNavigation &&
-            navigates.Calls.SequenceEqual(new[] { "transfer", "exit", "combat", "external" }),
+            navigates.Calls.SequenceEqual(new[] { "transfer", "exit", "section", "combat", "external" }),
             "no native action: observe BMR setup before yielding to external navigation");
         Console.WriteLine("PASS: linked frame ownership, sealed-confirmation hold, and Ultima intermission/clear priority.");
     }
@@ -39,11 +47,12 @@ internal static class LinkedFramePriorityRegression
         if (!result) throw new InvalidOperationException(message);
     }
 
-    private readonly struct Probe(bool transfer, bool exit, bool external) : ILinkedFrameProbes
+    private readonly struct Probe(bool transfer, bool exit, bool external, bool section = false) : ILinkedFrameProbes
     {
         internal List<string> Calls { get; } = new();
         public bool TrySealedTransfer() { Calls.Add("transfer"); return transfer; }
         public bool TryDutyExit() { Calls.Add("exit"); return exit; }
+        public bool TryDutySection() { Calls.Add("section"); return section; }
         public void PrepareCombatBackend() => Calls.Add("combat");
         public bool ExternalNavigationOwnsMovement() { Calls.Add("external"); return external; }
     }

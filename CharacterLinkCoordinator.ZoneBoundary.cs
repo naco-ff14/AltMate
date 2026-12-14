@@ -44,7 +44,7 @@ public sealed partial class CharacterLinkCoordinator
                 TaskContinuationOptions.OnlyOnFaulted);
             smoothFollow.Stop();
             zoneTransitionApproachActive = true;
-            GeneralTravelStatus = "エリア境界：リーダーが通った経路への合流先を計算中";
+            GeneralTravelStatus = BoundaryPrefix + "リーダーが通った経路への合流先を計算中";
             return true;
         }
         catch (Exception exception)
@@ -61,7 +61,7 @@ public sealed partial class CharacterLinkCoordinator
         {
             if (Environment.TickCount64 >= boundaryRejoinPlanningUntil)
             {
-                StopBoundaryWithStatus("エリア境界：合流経路の計算が時間切れになりました", "rejoin planning timed out");
+                StopBoundaryWithStatus(BoundaryPrefix + "合流経路の計算が時間切れになりました", "rejoin planning timed out");
                 return true;
             }
             if (!task.IsCompleted)
@@ -77,7 +77,7 @@ public sealed partial class CharacterLinkCoordinator
                 !ZoneBoundaryRejoinPlan.TryCreate(boundaryRejoinStart, boundaryRejoinGoal,
                     path, out boundaryRejoinPlan))
             {
-                StopBoundaryWithStatus("エリア境界：リーダーの経路まで通れる道を確認できませんでした", "no complete rejoin path");
+                StopBoundaryWithStatus(BoundaryPrefix + "リーダーの経路まで通れる道を確認できませんでした", "no complete rejoin path");
                 return true;
             }
             zoneBoundaryProgressAt = -1;
@@ -86,7 +86,7 @@ public sealed partial class CharacterLinkCoordinator
             return false;
         if (plan.TryGetTarget(position, out var waypoint))
         {
-            FollowBoundaryWaypoint(position, waypoint, "エリア境界：リーダーが通った経路へ合流中");
+            FollowBoundaryWaypoint(position, waypoint, BoundaryPrefix + "リーダーが通った経路へ合流中");
             return true;
         }
         ClearBoundaryRejoin();

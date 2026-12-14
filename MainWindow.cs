@@ -2174,6 +2174,9 @@ public sealed partial class MainWindow : Window
                 plugin.Configuration.Save();
                 plugin.CharacterLink.SettingsChanged();
             }
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(Loc.L("通常のエリア境界に加えて、ロードを伴うダンジョン内の徒歩移動も対象です。自動追従中のフォロワーがリーダーの経路をたどります。",
+                    "Also follows recorded walking passages within a dungeon after a confirmed loading transition. Requires auto-follow."));
             var syncFcEstate = plugin.Configuration.SyncFreeCompanyEstateEnabled;
             if (ImGui.Checkbox(Loc.IsEnglish ? "Sync FC estate teleport (Lifestream address travel)" : "FCハウステレポを同期（Lifestream住所移動）", ref syncFcEstate))
             {
