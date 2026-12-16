@@ -13,6 +13,7 @@ internal sealed class LinkedRouletteSession
     internal bool Active => Phase != LinkedRoulettePhase.Idle;
     internal int Count { get; private set; }
     internal int Completed { get; private set; }
+    internal uint DungeonId { get; private set; }
     internal byte RouletteId { get; private set; }
     internal uint Territory { get; private set; }
     private ulong[] roster = [];
@@ -33,13 +34,14 @@ internal sealed class LinkedRouletteSession
         members.Contains(localId) && members.Contains(leaderId) &&
         members.All(id => id == localId || hasLinkedState(id));
 
-    internal bool Begin(byte roulette, int count, ulong owner, IReadOnlyCollection<ulong> members)
+    internal bool Begin(byte roulette, int count, ulong owner, IReadOnlyCollection<ulong> members, uint dungeonId = 0)
     {
-        if (Active || !IsSupported(roulette) || count is < 1 or > MaxRuns ||
+        if (Active || (dungeonId == 0 ? !IsSupported(roulette) : roulette != 0) || count is < 1 or > MaxRuns ||
             owner == 0 || members.Count != 4 || members.Contains(0ul) ||
             !members.Contains(owner) || members.Distinct().Count() != 4)
             return false;
 
+        DungeonId = dungeonId;
         RouletteId = roulette;
         Count = count;
         Completed = 0;

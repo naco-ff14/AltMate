@@ -1866,7 +1866,7 @@ public sealed partial class MainWindow : Window
     private void DrawLinkedRoulette()
     {
         ImGui.Separator();
-        ImGui.TextUnformatted(Loc.L("4人用ルーレット周回（試験）", "Light-party roulette loop (experimental)"));
+        ImGui.TextUnformatted(Loc.L("4人用コンテンツ周回（試験）", "Light-party duty loop (experimental)"));
         DrawSettingScope(SettingScope.SharedOnPc);
         var link = plugin.CharacterLink;
         var config = plugin.Configuration;
@@ -1896,7 +1896,31 @@ public sealed partial class MainWindow : Window
         var runs = Math.Clamp(config.LinkedRouletteRuns, 1, LinkedRouletteSession.MaxRuns);
         ImGui.BeginDisabled(link.IsLinkedRouletteRunning);
         ImGui.SetNextItemWidth(270 * ImGuiHelpers.GlobalScale);
-        if (ImGui.Combo(Loc.L("ルーレット", "Roulette"), ref option, labels, labels.Length))
+        var fixedDungeon = config.LinkedUseFixedDungeon;
+        if (ImGui.Checkbox(Loc.L("IDを1か所指定", "Repeat a specific dungeon"), ref fixedDungeon))
+        {
+            config.LinkedUseFixedDungeon = fixedDungeon;
+            plugin.SaveSharedSettings();
+        }
+        if (fixedDungeon)
+        {
+            var sheet = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.ContentFinderCondition>();
+            var preview = sheet.TryGetRow(config.LinkedDungeonId, out var selected) && CharacterLinkCoordinator.IsFixedDungeon(selected)
+                ? selected.Name.ToString() : Loc.L("IDを選択", "Select dungeon");
+            if (ImGui.BeginCombo(Loc.L("ダンジョン", "Dungeon"), preview))
+            {
+                foreach (var dungeon in sheet.Where(CharacterLinkCoordinator.IsFixedDungeon).OrderBy(row => row.ClassJobLevelRequired).ThenBy(row => row.RowId))
+                {
+                    if (ImGui.Selectable($"Lv{dungeon.ClassJobLevelRequired}  {dungeon.Name}##duty{dungeon.RowId}", dungeon.RowId == config.LinkedDungeonId))
+                    {
+                        config.LinkedDungeonId = dungeon.RowId;
+                        plugin.SaveSharedSettings();
+                    }
+                }
+                ImGui.EndCombo();
+            }
+        }
+        else if (ImGui.Combo(Loc.L("ルーレット", "Roulette"), ref option, labels, labels.Length))
         {
             config.LinkedRouletteId = options[option];
             plugin.SaveSharedSettings();
@@ -1913,8 +1937,13 @@ public sealed partial class MainWindow : Window
             if (ImGui.Button(Loc.L("周回停止", "Stop roulette loop")))
                 link.StopLinkedRoulette();
         }
-        else if (ImGui.Button(Loc.L("周回開始", "Start roulette loop")))
-            link.StartLinkedRoulette(options[option], runs);
+        else
+        {
+            ImGui.BeginDisabled(fixedDungeon && config.LinkedDungeonId == 0);
+            if (ImGui.Button(Loc.L("周回開始", "Start duty loop")))
+                link.StartLinkedRoulette(fixedDungeon ? (byte)0 : options[option], runs, fixedDungeon ? config.LinkedDungeonId : 0);
+            ImGui.EndDisabled();
+        }
 
         ImGui.Spacing();
         ImGui.Separator();
@@ -1986,7 +2015,7 @@ public sealed partial class MainWindow : Window
             DrawCharacterLinkSettings();
             ImGui.EndTabItem();
         }
-        if (ImGui.BeginTabItem(Loc.L("ルーレット周回", "Roulette loop") + "###link-roulette"))
+        if (ImGui.BeginTabItem(Loc.L("ルーレット・ID周回", "Roulette / dungeon loop") + "###link-roulette"))
         {
             DrawLinkedRoulette();
             ImGui.EndTabItem();
