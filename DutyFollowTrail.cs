@@ -34,7 +34,9 @@ internal sealed class DutyFollowTrail
                 if (points.Count == Capacity)
                 {
                     points.RemoveAt(0);
-                    next = next > 0 ? next - 1 : -1;
+                    // A segment ends at index 1 or later. If its start was evicted,
+                    // reacquire the nearest surviving segment on the next update.
+                    next = next > 1 ? next - 1 : -1;
                 }
                 points.Add((position, last.Distance + distance));
                 return;
