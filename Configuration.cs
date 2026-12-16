@@ -72,6 +72,8 @@ public sealed class Configuration : IPluginConfiguration
     public bool OccultAethernetSyncEnabled { get; set; } = true;
     public bool SyncReturnEnabled { get; set; } = true;
     public bool SyncDutyCommenceEnabled { get; set; } = true;
+    public bool LinkedUseFixedDungeon { get; set; }
+    public uint LinkedDungeonId { get; set; }
     public byte LinkedRouletteId { get; set; } = 1;
     public int LinkedRouletteRuns { get; set; } = 1;
     public bool SyncTeleportInvitationEnabled { get; set; } = true;
