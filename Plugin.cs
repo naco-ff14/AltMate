@@ -244,6 +244,7 @@ public sealed class Plugin : IDalamudPlugin
                 "/altmate min → 最小化状態で開く\n" +
                 "/altmate max → 最大化状態で開く\n" +
                 "/altmate stop → 連携操作を停止\n" +
+                "/altmate stack → 戦闘中、リーダーに5秒間集合\n" +
                 "/altmate resume → 連携操作を再開\n" +
                 "/altmate animation → アニメーションを開く\n" +
                 "/altmate housing → ハウジングを開く\n" +
@@ -256,6 +257,7 @@ public sealed class Plugin : IDalamudPlugin
                 "/altmate min → Open minimized\n" +
                 "/altmate max → Open maximized\n" +
                 "/altmate stop → Stop linked controls\n" +
+                "/altmate stack → Stack on the leader for five seconds during combat\n" +
                 "/altmate resume → Resume linked controls\n" +
                 "/altmate animation → Open Animations\n" +
                 "/altmate housing → Open Housing\n" +
@@ -667,6 +669,12 @@ public sealed class Plugin : IDalamudPlugin
             case "maximize":
             case "最大化":
                 mainWindow.OpenExpanded();
+                break;
+            case "stack":
+            case "集合":
+                PrintChat(CharacterLink.RequestCombatStack()
+                    ? Loc.L("AltMate：5秒間、リーダーへの集合を指示しました。", "AltMate: requested a five-second stack on the leader.")
+                    : Loc.L("AltMate：集合は連携中のリーダーが戦闘中に実行してください。", "AltMate: use stack on the linked leader during combat."));
                 break;
             case "stop":
             case "停止":
