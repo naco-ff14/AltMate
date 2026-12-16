@@ -544,6 +544,10 @@ internal sealed class SharedConfigurationStore : IDisposable
             target.SyncReturnEnabled = source.SyncReturnEnabled;
         if (baseline is null || source.SyncDutyCommenceEnabled != baseline.SyncDutyCommenceEnabled)
             target.SyncDutyCommenceEnabled = source.SyncDutyCommenceEnabled;
+        if (baseline is null || source.LinkedUseFixedDungeon != baseline.LinkedUseFixedDungeon)
+            target.LinkedUseFixedDungeon = source.LinkedUseFixedDungeon;
+        if (baseline is null || source.LinkedDungeonId != baseline.LinkedDungeonId)
+            target.LinkedDungeonId = source.LinkedDungeonId;
         if (baseline is null || source.LinkedRouletteId != baseline.LinkedRouletteId)
             target.LinkedRouletteId = source.LinkedRouletteId;
         if (baseline is null || source.LinkedRouletteRuns != baseline.LinkedRouletteRuns)
