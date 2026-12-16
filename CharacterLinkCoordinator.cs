@@ -208,31 +208,30 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         .Where(x => DateTime.UtcNow - x.ReceivedAtUtc < TimeSpan.FromSeconds(5))
         .OrderBy(x => x.CharacterName).ToArray();
 
-    private long stackUntilTick;
-    private ulong stackLeaderId;
-    private uint stackTerritory;
+    private bool combatStackRequested;
+    private bool followingCombatStack;
 
-    internal bool RequestCombatStack()
+    internal bool SetCombatStack(bool enabled)
     {
         if (sender is null || !IsLocalCharacterReady() || !IsLeader || runtimeStopped ||
-            !plugin.Configuration.LinkEnabled || Plugin.ClientState.IsPvP || !Plugin.Condition[ConditionFlag.InCombat])
+            !plugin.Configuration.LinkEnabled || Plugin.ClientState.IsPvP)
             return false;
-        BroadcastControl("combatstack");
+        combatStackRequested = enabled;
+        BroadcastFastState();
         return true;
     }
 
     private bool UpdateCombatStack(LinkedCharacterState leader)
     {
-        if (stackUntilTick == 0) return false;
-        if (Environment.TickCount64 >= stackUntilTick || leader.ContentId != stackLeaderId ||
-            stackTerritory != Plugin.ClientState.TerritoryType || Plugin.ClientState.IsPvP ||
+        if (!leader.CombatStackRequested || Plugin.ClientState.IsPvP ||
             !(leader.InCombat || Plugin.Condition[ConditionFlag.InCombat]))
         {
-            stackUntilTick = 0;
-            smoothFollow.Stop();
+            if (followingCombatStack) smoothFollow.Stop();
+            followingCombatStack = false;
             return false;
         }
-        // Resume the normal combat plan through UpdateCombatAutomation when the stack expires.
+        followingCombatStack = true;
+        // Normal combat control resumes on the first update after OFF.
         if (combatBmrActive || combatRecovery) StopCombatAutomation();
         StopBmrFollow();
         StopVnavRecovery();
@@ -260,6 +259,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     public void EmergencyStop()
     {
+        combatStackRequested = false;
         SuspendFollowInput();
         runtimeStopped = true;
         ResetDutySectionReceiver();
@@ -288,7 +288,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     private void SuspendFollowInput()
     {
-        stackUntilTick = 0;
+        followingCombatStack = false;
         smoothFollowTestUntilUtc = default;
         smoothFollow.Suspend();
     }
@@ -613,6 +613,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         UpdateSageKardia(now);
         UpdateLinkedRoulette(now);
 
+        if (!plugin.Configuration.LinkEnabled || runtimeStopped || !IsLeader) combatStackRequested = false;
         if (!plugin.Configuration.LinkEnabled || runtimeStopped || IsLeader)
         {
             linkedFrameStage = plugin.Configuration.LinkEnabled && !runtimeStopped && IsLeader ? LinkedFrameStage.Leader : LinkedFrameStage.Idle;
@@ -750,20 +751,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
             switch (state.Kind)
             {
-                case "combatstack":
-                    if (!runtimeStopped && plugin.Configuration.LinkEnabled && !IsLeader && state.ContentId != 0 &&
-                        state.ContentId == plugin.Configuration.LinkLeaderContentId && !Plugin.ClientState.IsPvP &&
-                        TryGetLeader(out var stackLeader, out _) && stackLeader.TerritoryType == Plugin.ClientState.TerritoryType &&
-                        stackLeader.WorldName == Plugin.PlayerState.CurrentWorld.Value.Name.ToString() &&
-                        (stackLeader.InCombat || Plugin.Condition[ConditionFlag.InCombat]))
-                    {
-                        stackLeaderId = state.ContentId;
-                        stackTerritory = Plugin.ClientState.TerritoryType;
-                        stackUntilTick = Environment.TickCount64 + 5000;
-                    }
-                    continue;
                 case "stop":
-                    stackUntilTick = 0;
+                    followingCombatStack = false;
                     runtimeStopped = true;
                     ResetFollowerBmrStartup();
                     ResetDutyExitSync();
@@ -891,6 +880,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         target.Z = fast.Z;
         target.Rotation = fast.Rotation;
         target.InCombat = fast.InCombat;
+        target.CombatStackRequested = fast.CombatStackRequested;
         target.Mounted = fast.Mounted;
         target.RidingPillion = fast.RidingPillion;
         target.LinkEnabled = fast.LinkEnabled;
@@ -2278,6 +2268,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 CurrentHp = local.CurrentHp,
                 MaxHp = local.MaxHp,
                 InCombat = Plugin.Condition[ConditionFlag.InCombat],
+                CombatStackRequested = IsLeader && combatStackRequested && plugin.Configuration.LinkEnabled && !runtimeStopped,
                 Mounted = Plugin.Condition[ConditionFlag.Mounted],
                 RidingPillion = Plugin.Condition[ConditionFlag.RidingPillion],
                 Flying = Plugin.Condition[ConditionFlag.InFlight],
@@ -2335,6 +2326,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 Z = local.Position.Z,
                 Rotation = local.Rotation,
                 InCombat = Plugin.Condition[ConditionFlag.InCombat],
+                CombatStackRequested = IsLeader && combatStackRequested && plugin.Configuration.LinkEnabled && !runtimeStopped,
                 Mounted = Plugin.Condition[ConditionFlag.Mounted],
                 RidingPillion = Plugin.Condition[ConditionFlag.RidingPillion],
                 Flying = Plugin.Condition[ConditionFlag.InFlight],
@@ -3190,6 +3182,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     private void ResetForLogout()
     {
+        combatStackRequested = false;
         if (!Plugin.ClientState.IsLoggedIn)
             ResetDutySectionReceiver();
         SuspendFollowInput();
@@ -3402,6 +3395,7 @@ public sealed class LinkedCharacterState
     public uint CurrentHp { get; set; }
     public uint MaxHp { get; set; }
     public bool InCombat { get; set; }
+    public bool CombatStackRequested { get; set; }
     public bool Mounted { get; set; }
     public bool RidingPillion { get; set; }
     public bool Flying { get; set; }
