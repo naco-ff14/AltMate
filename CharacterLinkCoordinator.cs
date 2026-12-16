@@ -208,6 +208,56 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         .Where(x => DateTime.UtcNow - x.ReceivedAtUtc < TimeSpan.FromSeconds(5))
         .OrderBy(x => x.CharacterName).ToArray();
 
+    private long stackUntilTick;
+    private ulong stackLeaderId;
+    private uint stackTerritory;
+
+    internal bool RequestCombatStack()
+    {
+        if (sender is null || !IsLocalCharacterReady() || !IsLeader || runtimeStopped ||
+            !plugin.Configuration.LinkEnabled || Plugin.ClientState.IsPvP || !Plugin.Condition[ConditionFlag.InCombat])
+            return false;
+        BroadcastControl("combatstack");
+        return true;
+    }
+
+    private bool UpdateCombatStack(LinkedCharacterState leader)
+    {
+        if (stackUntilTick == 0) return false;
+        if (Environment.TickCount64 >= stackUntilTick || leader.ContentId != stackLeaderId ||
+            stackTerritory != Plugin.ClientState.TerritoryType || Plugin.ClientState.IsPvP ||
+            !(leader.InCombat || Plugin.Condition[ConditionFlag.InCombat]))
+        {
+            stackUntilTick = 0;
+            smoothFollow.Stop();
+            return false;
+        }
+        // Resume the normal combat plan through UpdateCombatAutomation when the stack expires.
+        if (combatBmrActive || combatRecovery) StopCombatAutomation();
+        StopBmrFollow();
+        StopVnavRecovery();
+        if (IsBlocked() || Plugin.ObjectTable.LocalPlayer is not { } local ||
+            !TryGetLeaderObject(out _, out var target))
+        {
+            smoothFollow.Stop();
+            LastAction = "集合指示：移動可能になるまで待機";
+            return true;
+        }
+        var delta = target.Position - local.Position;
+        delta.Y = 0;
+        if (delta.LengthSquared() > 1f)
+        {
+            smoothFollow.Follow(delta);
+            LastAction = "集合指示：リーダーへ接近中";
+        }
+        else
+        {
+            smoothFollow.Stop();
+            LastAction = "集合指示：リーダーの位置で待機";
+        }
+        return true;
+    }
+
     public void EmergencyStop()
     {
         SuspendFollowInput();
@@ -238,6 +288,7 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
     private void SuspendFollowInput()
     {
+        stackUntilTick = 0;
         smoothFollowTestUntilUtc = default;
         smoothFollow.Suspend();
     }
@@ -657,6 +708,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
             ReleaseFollowMovement();
             StopCombatAutomation();
         }
+        else if (UpdateCombatStack(leader))
+            return;
         else
             UpdateCombatAutomation(leader, now);
         UpdateAreaTransitionSync(leader, now);
@@ -697,7 +750,20 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
 
             switch (state.Kind)
             {
+                case "combatstack":
+                    if (!runtimeStopped && plugin.Configuration.LinkEnabled && !IsLeader && state.ContentId != 0 &&
+                        state.ContentId == plugin.Configuration.LinkLeaderContentId && !Plugin.ClientState.IsPvP &&
+                        TryGetLeader(out var stackLeader, out _) && stackLeader.TerritoryType == Plugin.ClientState.TerritoryType &&
+                        stackLeader.WorldName == Plugin.PlayerState.CurrentWorld.Value.Name.ToString() &&
+                        (stackLeader.InCombat || Plugin.Condition[ConditionFlag.InCombat]))
+                    {
+                        stackLeaderId = state.ContentId;
+                        stackTerritory = Plugin.ClientState.TerritoryType;
+                        stackUntilTick = Environment.TickCount64 + 5000;
+                    }
+                    continue;
                 case "stop":
+                    stackUntilTick = 0;
                     runtimeStopped = true;
                     ResetFollowerBmrStartup();
                     ResetDutyExitSync();
