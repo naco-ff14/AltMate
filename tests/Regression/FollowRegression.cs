@@ -31,6 +31,14 @@ internal static class FollowRegression
         var justPastWaypoint = new Vector3(4, 0, 12.5f);
         Check(trail.TryGetTarget(justPastWaypoint, 2, out var hold, out _) && hold == justPastWaypoint,
             "passing the spacing waypoint never sends the follower backward");
+        var fullTrail = new DutyFollowTrail();
+        for (var i = 0; i < 384; i++)
+            fullTrail.Observe(new Vector3(i, 0, 0), i);
+        Check(fullTrail.TryGetTarget(Vector3.Zero, 1f, out _, out _), "lagging follower acquires oldest segment");
+        fullTrail.Observe(new Vector3(384, 0, 0), 384);
+        Check(fullTrail.TryGetTarget(Vector3.Zero, 1f, out var afterEviction, out _) &&
+            afterEviction.X == 2f, "lagging follower reacquires first surviving segment after eviction");
+
         var farFromTrail = new DutyFollowTrail();
         farFromTrail.Observe(Vector3.Zero, 0);
         farFromTrail.Observe(new Vector3(0, 0, 5), 500);
