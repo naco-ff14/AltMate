@@ -244,7 +244,7 @@ public sealed class Plugin : IDalamudPlugin
                 "/altmate min → 最小化状態で開く\n" +
                 "/altmate max → 最大化状態で開く\n" +
                 "/altmate stop → 連携操作を停止\n" +
-                "/altmate stack → 戦闘中、リーダーに5秒間集合\n" +
+                "/altmate stack on / off → 戦闘中のリーダー集合を切り替え\n" +
                 "/altmate resume → 連携操作を再開\n" +
                 "/altmate animation → アニメーションを開く\n" +
                 "/altmate housing → ハウジングを開く\n" +
@@ -257,7 +257,7 @@ public sealed class Plugin : IDalamudPlugin
                 "/altmate min → Open minimized\n" +
                 "/altmate max → Open maximized\n" +
                 "/altmate stop → Stop linked controls\n" +
-                "/altmate stack → Stack on the leader for five seconds during combat\n" +
+                "/altmate stack on / off → Enable or disable combat stacking\n" +
                 "/altmate resume → Resume linked controls\n" +
                 "/altmate animation → Open Animations\n" +
                 "/altmate housing → Open Housing\n" +
@@ -652,8 +652,8 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnAltMateCommand(string _, string arguments)
     {
-        var command = arguments.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)
-            .FirstOrDefault()?.ToLowerInvariant() ?? "open";
+        var parts = arguments.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var command = parts.FirstOrDefault()?.ToLowerInvariant() ?? "open";
         switch (command)
         {
             case "open":
@@ -672,9 +672,16 @@ public sealed class Plugin : IDalamudPlugin
                 break;
             case "stack":
             case "集合":
-                PrintChat(CharacterLink.RequestCombatStack()
-                    ? Loc.L("AltMate：5秒間、リーダーへの集合を指示しました。", "AltMate: requested a five-second stack on the leader.")
-                    : Loc.L("AltMate：集合は連携中のリーダーが戦闘中に実行してください。", "AltMate: use stack on the linked leader during combat."));
+                var mode = parts.Length == 2 ? parts[1].ToLowerInvariant() : "";
+                if (mode != "on" && mode != "off")
+                {
+                    PrintChat("/altmate stack on | /altmate stack off");
+                    break;
+                }
+                var enabled = mode == "on";
+                PrintChat(!CharacterLink.SetCombatStack(enabled)
+                    ? Loc.L("連携中のリーダーで実行してください。", "Use this command on the linked leader.")
+                    : enabled ? Loc.L("戦闘中の集合：ON", "Combat stack: ON") : Loc.L("戦闘中の集合：OFF", "Combat stack: OFF"));
                 break;
             case "stop":
             case "停止":
