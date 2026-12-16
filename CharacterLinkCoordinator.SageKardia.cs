@@ -21,7 +21,7 @@ public sealed partial class CharacterLinkCoordinator
         var leaderId = config.LinkLeaderContentId;
         if (!SageKardiaPolicy.CanRun(config.SageAutoKardiaOnTank, config.LinkEnabled, runtimeStopped,
             Plugin.PlayerState.ClassJob.RowId, leaderId, Plugin.ClientState.IsPvP) ||
-            now < nextSageKardiaCheckUtc)
+            now < nextSageKardiaCheckUtc || !Plugin.Condition[ConditionFlag.BoundByDuty])
             return;
 
         nextSageKardiaCheckUtc = now.AddSeconds(1);
