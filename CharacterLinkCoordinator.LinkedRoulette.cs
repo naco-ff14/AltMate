@@ -6,6 +6,8 @@ using Dalamud.Plugin.Ipc.Exceptions;
 using FFXIVClientStructs.FFXIV.Client.Enums;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
+using DutyRow = Lumina.Excel.Sheets.ContentFinderCondition;
+using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using RouletteSheet = Lumina.Excel.Sheets.ContentRoulette;
 
 namespace AltMate;
@@ -27,7 +29,11 @@ public sealed partial class CharacterLinkCoordinator
     internal string LinkedRouletteStatus { get; private set; } = string.Empty;
     internal string LinkedRouletteProgress => $"{linkedRoulette.Completed}/{linkedRoulette.Count}";
 
-    internal void StartLinkedRoulette(byte roulette, int runs)
+    internal static bool IsFixedDungeon(DutyRow row) =>
+        row.ContentType.RowId == 2 && row.ContentMemberType.RowId == 2 &&
+        row.TerritoryType.RowId != 0 && !row.Name.IsEmpty;
+
+    internal void StartLinkedRoulette(byte roulette, int runs, uint dungeonId = 0)
     {
         if (linkedRoulette.Active)
             return;
@@ -54,9 +60,9 @@ public sealed partial class CharacterLinkCoordinator
                 "All four linked characters must be ready in the same area.");
             return;
         }
-        if (!linkedRoulette.Begin(roulette, runs, Plugin.PlayerState.ContentId, members))
+        if (!linkedRoulette.Begin(roulette, runs, Plugin.PlayerState.ContentId, members, dungeonId))
         {
-            LinkedRouletteStatus = Loc.L("ルーレットと周回数を確認してください。", "Check the roulette and number of runs.");
+            LinkedRouletteStatus = Loc.L("コンテンツと周回数を確認してください。", "Check the roulette and number of runs.");
             return;
         }
 
@@ -198,7 +204,16 @@ public sealed partial class CharacterLinkCoordinator
                         "Turn off unrestricted party, explorer mode and minimum item level.");
                     return;
                 }
-                if (Plugin.DataManager.GetExcelSheet<RouletteSheet>() is not { } sheet ||
+                var dungeonId = linkedRoulette.DungeonId;
+                if (dungeonId != 0)
+                {
+                    if (!Plugin.DataManager.GetExcelSheet<DutyRow>().TryGetRow(dungeonId, out var dungeon) || !IsFixedDungeon(dungeon))
+                    {
+                        HaltLinkedRoulette("選択した4人用IDを確認できません。", "Could not verify the selected dungeon.");
+                        return;
+                    }
+                }
+                else if (Plugin.DataManager.GetExcelSheet<RouletteSheet>() is not { } sheet ||
                     !sheet.TryGetRow(linkedRoulette.RouletteId, out var row) || row.ContentMemberType.RowId != 2)
                 {
                     HaltLinkedRoulette("4人用ルーレットのデータを確認できません。", "Could not verify that this is a light-party roulette.");
@@ -219,8 +234,11 @@ public sealed partial class CharacterLinkCoordinator
                 rouletteQueueReady = false;
                 linkedRoulette.Submitted();
                 rouletteDeadlineUtc = now.AddSeconds(15);
-                queue->QueueRoulette(linkedRoulette.RouletteId);
-                LinkedRouletteStatus = Loc.L("ルーレットに申請しました", "Roulette queue requested");
+                if (dungeonId != 0)
+                    queue->QueueDuties(&dungeonId, 1);
+                else
+                    queue->QueueRoulette(linkedRoulette.RouletteId);
+                LinkedRouletteStatus = Loc.L("コンテンツに申請しました", "Duty queue requested");
                 break;
 
             case LinkedRoulettePhase.Matching:
@@ -238,13 +256,17 @@ public sealed partial class CharacterLinkCoordinator
                 }
                 var state = queue->QueueState;
                 var queuedId = queue->QueuedContentRouletteId;
+                var fixedId = linkedRoulette.DungeonId;
+                var matches = fixedId == 0 ? queuedId == linkedRoulette.RouletteId :
+                    queuedId == 0 && queue->QueuedEntries[0].ContentType == ContentsType.Regular &&
+                    queue->QueuedEntries[0].Id == fixedId;
                 if ((state == ContentsFinderQueueState.None && rouletteQueueObserved) ||
                     (state != ContentsFinderQueueState.None && queuedId != 0 && queuedId != linkedRoulette.RouletteId))
                 {
                     HaltLinkedRoulette("申請が終了・変更されたため再申請しません。", "The queue ended or changed; not requeueing.");
                     return;
                 }
-                if (state != ContentsFinderQueueState.None && queuedId == linkedRoulette.RouletteId)
+                if (state != ContentsFinderQueueState.None && matches)
                 {
                     if (!rouletteQueueObserved)
                     {
@@ -252,7 +274,8 @@ public sealed partial class CharacterLinkCoordinator
                         rouletteDeadlineUtc = now.AddMinutes(5);
                     }
                     if (state is ContentsFinderQueueState.Ready or ContentsFinderQueueState.Accepted or ContentsFinderQueueState.InContent)
-                        rouletteQueueReady = !queue->PoppedContentIsInProgress;
+                        rouletteQueueReady = !queue->PoppedContentIsInProgress && (fixedId == 0 ||
+                            queue->PoppedQueueEntry.ContentType == ContentsType.Regular && queue->PoppedQueueEntry.Id == fixedId);
                     if (state == ContentsFinderQueueState.Ready && rouletteQueueReady &&
                         now - lastDutyCommenceUtc >= TimeSpan.FromSeconds(2) && !IsBlocked() &&
                         AllRouletteFollowersReady(members, now, inDuty: false))
@@ -270,6 +293,12 @@ public sealed partial class CharacterLinkCoordinator
                     !AllRouletteFollowersReady(members, now, inDuty: true))
                     return;
                 var territory = Plugin.ClientState.TerritoryType;
+                if (linkedRoulette.DungeonId != 0 && (!Plugin.DataManager.GetExcelSheet<DutyRow>()
+                    .TryGetRow(linkedRoulette.DungeonId, out var expected) || expected.TerritoryType.RowId != territory))
+                {
+                    HaltLinkedRoulette("選択したIDと突入先が異なるため停止", "Stopped because the entered dungeon differs from the selection");
+                    return;
+                }
                 var instanceType = GetCurrentDutyInstanceType();
                 var memberType = GetMatchingDutyMemberType(territory);
                 if (!LinkedRouletteSession.CanRunDuty(memberType, instanceType == InstanceContentType.Dungeon,
