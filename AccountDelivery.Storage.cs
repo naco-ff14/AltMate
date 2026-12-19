@@ -83,9 +83,20 @@ internal sealed unsafe partial class AccountDelivery
             var oldSlot = Container(pendingSource)->GetInventorySlot(pendingSlot);
             var remaining = oldSlot != null && Key(oldSlot)==pendingKey ? (int)oldSlot->Quantity : 0;
             var now = Environment.TickCount64;
+            if (trialNumeric && now <= pendingUntil)
+            {
+                var numeric = SubmarineCycle.ReadyAddon("InputNumeric");
+                if (numeric != null)
+                {
+                    if (oldSlot == null || Key(oldSlot)!=pendingKey || remaining != expectedSlotRemaining+1)
+                        throw new InvalidOperationException("数量指定前に取り出し元が変わりました");
+                    trialNumeric = false;
+                    numeric->FireCallbackInt(1);
+                }
+            }
             if (now > pendingUntil)
                 throw new InvalidOperationException($"取り出しを確認できません（元スロット残り{remaining}・所持{counts.GetValueOrDefault(pendingKey)}/{expected}）");
-            if (remaining != 0 || SourceCount(sources,pendingKey) != expectedSourceTotal ||
+            if (remaining != expectedSlotRemaining || SourceCount(sources,pendingKey) != expectedSourceTotal ||
                 counts.GetValueOrDefault(pendingKey) != expected)
             {
                 matchingSince = 0;
@@ -95,10 +106,12 @@ internal sealed unsafe partial class AccountDelivery
             if (now-matchingSince < 1500) return false;
             AuditInventory("取り出し両側照合", $"{pendingSource}[{pendingSlot}] key={pendingKey} 移動数={pendingQuantity} 元残数={remaining}");
             confirmedBags![pendingKey] = expected;
+            if (trialWorld != null) trialKey = pendingKey;
             pendingKey = 0;
         }
         confirmedBags ??= new(counts);
         VerifyCollectedBags("次の回収前");
+        if (trialWorld != null && trialKey != 0) return true;
         foreach (var type in sources)
         {
             var source = Container(type);
@@ -107,6 +120,7 @@ internal sealed unsafe partial class AccountDelivery
                 var slot = source->GetInventorySlot(i);
                 if (slot == null || slot->Quantity == 0 || !items.Contains(slot->ItemId)) continue;
                 var stackSize = Plugin.DataManager.GetExcelSheet<Item>().GetRow(slot->ItemId).StackSize;
+                var quantity = trialWorld == null ? (int)slot->Quantity : 1;
                 foreach (var dest in bags)
                 {
                     bool crystal = slot->ItemId is >= 2 and <= 19;
@@ -116,12 +130,13 @@ internal sealed unsafe partial class AccountDelivery
                     {
                         var other = bag->GetInventorySlot(j);
                         if (other == null || (crystal && other->ItemId != slot->ItemId) ||
-                            (other->ItemId != 0 && (Key(other)!=Key(slot) || other->Quantity + slot->Quantity > stackSize))) continue;
+                            (other->ItemId != 0 && (Key(other)!=Key(slot) || other->Quantity + quantity > stackSize))) continue;
                         pendingKey = Key(slot);
-                        expected = counts.GetValueOrDefault(pendingKey) + (int)slot->Quantity;
+                        expected = counts.GetValueOrDefault(pendingKey) + quantity;
                         pendingSource = type;
                         pendingSlot = i;
-                        pendingQuantity = (int)slot->Quantity;
+                        pendingQuantity = quantity;
+                        expectedSlotRemaining = (int)slot->Quantity - quantity;
                         expectedSourceTotal = SourceCount(sources,pendingKey) - pendingQuantity;
                         pendingUntil = Environment.TickCount64 + 15000;
                         matchingSince = 0;
@@ -136,7 +151,11 @@ internal sealed unsafe partial class AccountDelivery
                                 throw new InvalidOperationException("取り出し元のリテイナーを確認できません");
                             // AgentRetainer's context command for retrieving the entire stack.
                             const ulong retrieveFromRetainer = 0;
-                            agent->InventoryContextEvent.HandleCallback(i,type,0,retrieveFromRetainer);
+                            const ulong retrieveQuantity = 3;
+                            if (SubmarineCycle.ReadyAddon("InputNumeric") != null)
+                                throw new InvalidOperationException("数量入力がすでに開いています");
+                            trialNumeric = trialWorld != null && expectedSlotRemaining > 0;
+                            agent->InventoryContextEvent.HandleCallback(i,type,0,trialNumeric ? retrieveQuantity : retrieveFromRetainer);
                         }
                         else InventoryManager.Instance()->MoveItemSlot(type,i,dest,j);
                         return false;
@@ -218,11 +237,11 @@ internal sealed unsafe partial class AccountDelivery
             if (selected!=0 && !closing) return;
             selected=0;
             closing=false;
-            for (uint i=0;i<manager->GetRetainerCount();i++)
+            for (uint i=0;trialKey == 0 && i<manager->GetRetainerCount();i++)
             {
                 var r=manager->GetRetainerBySortedIndex(i);
                 if (r==null || r->RetainerId==0 || visited.Contains(r->RetainerId)) continue;
-                if (!plugin.ItemInventory.MayHoldDeliveryItems(r->RetainerId,items)) continue;
+                if (trialWorld == null && !plugin.ItemInventory.MayHoldDeliveryItems(r->RetainerId,items)) continue;
                 var flag=11+i*10;
                 if (flag>=list->AtkValuesCount || !list->AtkValues[flag].Bool) throw new InvalidOperationException("呼び出せないリテイナーがいます");
                 selected=r->RetainerId;
