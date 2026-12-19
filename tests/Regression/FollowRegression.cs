@@ -60,6 +60,9 @@ internal static class FollowRegression
         farFromTrail.Observe(new Vector3(0, 0, 8), 1000);
         Check(!farFromTrail.TryGetTarget(new Vector3(37.4f, 0, 7), 4, out _, out _),
             "projection beyond the spacing cutoff cannot stop a distant follower");
+        for (var i = 385; i <= 1536; i++) fullTrail.Observe(new(i, 0, 0), i);
+        Check(fullTrail.TryGetTarget(new(1534, 0, 0), 1, out var wrapped, out _) && wrapped.X == 1535,
+            "trail remains ordered across multiple buffer wraps");
         trail.Observe(new Vector3(100, 0, 100), 1300);
         Check(!trail.TryGetTarget(corner, 2, out _, out _), "a teleport breaks the old trail");
         var catchingUp = new FollowController();
