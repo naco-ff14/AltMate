@@ -30,9 +30,6 @@ internal sealed unsafe partial class SubmarineCycle
     private readonly Dictionary<RewardItem, int> saleGoals = new();
     private readonly List<string> skippedSales = new();
 
-    internal sealed record SalePreview(ulong Owner, SaleLine[] Items);
-    internal readonly record struct SaleLine(uint Id, bool Hq, string Name, int Quantity);
-
     internal SalePreview PreviewSale()
     {
         ValidateStart(requireTravel: false);
@@ -72,7 +69,7 @@ internal sealed unsafe partial class SubmarineCycle
                 throw new InvalidOperationException("地下工房に入ってから売却を開始してください。");
             var active = RequireCharacter(Plugin.PlayerState.ContentId);
             var actual = PreviewSale();
-            if (!actual.Items.SequenceEqual(confirmed.Items))
+            if (!confirmed.Matches(actual))
                 throw new InvalidOperationException("売却対象が変わりました。内容を再確認してください。");
             saleGoals.Clear();
             inventoryBeforeVoyages.Clear();

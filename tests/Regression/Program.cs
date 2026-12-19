@@ -2,6 +2,17 @@ using AltMate;
 using System.Diagnostics;
 using System.Reflection;
 
+{
+    var line = new SaleLine(42, true, "test", 3);
+    var confirmed = new SalePreview(1, [line]);
+    if (!confirmed.Matches(new(1, [line])) || confirmed.Matches(new(2, [line])) ||
+        confirmed.Matches(new(1, [line with { Hq = false }])) ||
+        confirmed.Matches(new(1, [line with { Quantity = 4 }])) ||
+        confirmed.Matches(new(1, [line with { Id = 43 }])) ||
+        confirmed.Matches(new(1, [])) || confirmed.Matches(new(1, [line, line])))
+        throw new Exception("Sale confirmation mismatch");
+    Console.WriteLine("PASS: sell-only confirmation checks owner, HQ, quantity and item list.");
+}
 FollowRegression.Run();
 ZoneFollowHandoffRegression.Run();
 DutySectionFollowRegression.Run();

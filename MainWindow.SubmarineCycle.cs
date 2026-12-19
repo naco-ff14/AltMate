@@ -7,7 +7,7 @@ namespace AltMate;
 
 public sealed partial class MainWindow
 {
-    private SubmarineCycle.SalePreview? salePreview;
+    private SalePreview? salePreview;
     private string salePreviewError = "";
     private string submarineSaleSearch = "";
     private (uint Id, string Name)[] submarineSaleMatches = [];
