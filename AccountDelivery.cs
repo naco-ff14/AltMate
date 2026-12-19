@@ -16,8 +16,9 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
 {
     private enum Step { Idle, Login, Saddle, Bell, Retainers, Travel, Prepare, Trading }
     private readonly Plugin plugin;
-    private readonly Queue<SubmarineCycle.Character> donors = new();
-    private SubmarineCycle.Character donor;
+    private readonly record struct Sender(ulong Id, string Name);
+    private readonly Queue<Sender> donors = new();
+    private Sender donor;
     private Step step;
     private HashSet<uint> items = new();
     private ulong recipient;
@@ -76,11 +77,11 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         }
         return receivers;
     }
-    private sealed record Membership(ulong CharacterId, ulong AccountId);
+    private sealed record Membership(ulong CharacterId, ulong AccountId, string? Name = null, string? World = null);
     private static string MembershipPath(ulong id) => Path.Combine(Folder,$"delivery-account-{id}.json");
     private ulong observedCharacter, observedAccount, senderAccount;
     private long nextObservation;
-    private static ulong LiveAccount()
+    internal static ulong LiveAccount()
     {
         var player = Plugin.ObjectTable.LocalPlayer;
         if (!Plugin.ClientState.IsLoggedIn || player == null || player.Address == 0) return 0;
@@ -95,7 +96,10 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         var id = Plugin.PlayerState.ContentId;
         if (account == 0 || id == 0 || (observedCharacter == id && observedAccount == account)) return;
         Directory.CreateDirectory(Folder);
-        WriteAtomic(MembershipPath(id), new Membership(id,account));
+        var name = Plugin.PlayerState.CharacterName;
+        var world = Plugin.PlayerState.HomeWorld.Value.Name.ToString();
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(world)) return;
+        WriteAtomic(MembershipPath(id), new Membership(id,account,name,world));
         observedCharacter = id;
         observedAccount = account;
     }
@@ -108,41 +112,40 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     private static void Action(string ipc) => Plugin.PluginInterface.GetIpcSubscriber<object>(ipc).InvokeAction();
     private static FileStream Lease(string name) => new(Path.Combine(Folder,name), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 
-    private static SubmarineCycle.Character[] DeliveryRoster(ulong current)
+    private Sender[] DeliveryRoster(ulong current, ulong to)
     {
-        if (current == 0) throw new InvalidOperationException("送り元キャラのログイン情報を読み込み中です");
-        var roster = SubmarineCycle.GetConfirmedCharacters(current, out _);
-        if (roster.Any(c => c.Id == current)) return roster;
-
-        // The live IPC may be unavailable while AutoRetainer still has a saved registration.
-        var parent = Plugin.PluginInterface.ConfigDirectory.Parent;
-        var path = Path.Combine(parent?.FullName ?? "", "AutoRetainer", "DefaultConfig.json");
-        if (parent == null || !File.Exists(path))
-            throw new InvalidOperationException("AutoRetainerの名簿を取得できず、保存済みの登録情報も見つかりません");
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        using var document = JsonDocument.Parse(stream);
-        if (!document.RootElement.TryGetProperty("OfflineData", out var rows) || rows.ValueKind != JsonValueKind.Array)
-            throw new InvalidOperationException("AutoRetainerの保存データにキャラ名簿がありません");
-        var characters = new Dictionary<ulong, SubmarineCycle.Character>();
-        foreach (var row in rows.EnumerateArray())
+        var senders = new Dictionary<ulong, Sender>();
+        var me = Plugin.PlayerState.CharacterName;
+        var home = Plugin.PlayerState.HomeWorld.Value.Name.ToString();
+        if (string.IsNullOrWhiteSpace(me) || string.IsNullOrWhiteSpace(home))
+            throw new InvalidOperationException("送り元キャラのホームワールドを読み込み中です");
+        senders[current] = new(current, $"{me}@{home}");
+        IReadOnlyList<StoredItemRecord>? inventory = null;
+        foreach (var path in Directory.EnumerateFiles(Folder,"delivery-account-*.json"))
         {
-            if (row.ValueKind != JsonValueKind.Object ||
-                !row.TryGetProperty("CID", out var cid) || !ulong.TryParse(cid.ToString(), out var id) || id == 0 ||
-                !row.TryGetProperty("ServiceAccount", out var slot) || !int.TryParse(slot.ToString(), out var account) || account < 0 ||
-                !row.TryGetProperty("Name", out var name) || name.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(name.GetString()) ||
-                !row.TryGetProperty("World", out var world) || world.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(world.GetString())) continue;
-            characters[id] = new(id, $"{name.GetString()}@{world.GetString()}", account);
+            var member = Read<Membership>(path);
+            if (member == null || member.CharacterId == 0 || member.CharacterId == current ||
+                member.CharacterId == to || member.AccountId != senderAccount) continue;
+            var name = member.Name;
+            var world = member.World;
+            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(world))
+            {
+                inventory ??= plugin.ItemInventory.GetAll();
+                var saved = inventory.FirstOrDefault(r => r.OwnerKey == $"character:{member.CharacterId}");
+                name = saved?.OwnerName;
+                world = saved?.WorldName;
+            }
+            if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(world))
+                senders[member.CharacterId] = new(member.CharacterId, $"{name}@{world}");
         }
-        if (!characters.TryGetValue(current, out var me))
-            throw new InvalidOperationException("操作中の送り元がAutoRetainerの保存済み登録名簿に見つかりません");
-        return characters.Values.Where(c => c.Account == me.Account).OrderByDescending(c => c.Id == current).ThenBy(c => c.Name).ToArray();
+        return senders.Values.OrderBy(c=>c.Name).ToArray();
     }
 
     internal StoredItemRecord[] SavedStock(uint itemId) => plugin.ItemInventory.Search(itemId.ToString())
         .Where(row => row.StorageKind is ItemStorageKind.Inventory or ItemStorageKind.Saddlebag or ItemStorageKind.Retainer)
         .ToArray();
 
-    private static bool BelongsTo(StoredItemRecord row, SubmarineCycle.Character character)
+    private static bool BelongsTo(StoredItemRecord row, Sender character)
     {
         if (row.StorageKind != ItemStorageKind.Retainer) return row.OwnerKey == $"character:{character.Id}";
         var separator = row.OwnerName.IndexOf(" / ", StringComparison.Ordinal);
@@ -158,7 +161,6 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             if (items.Count == 0 || items.Any(id => !Plugin.DataManager.GetExcelSheet<Item>().TryGetRow(id, out var row) || row.IsUntradable))
                 throw new InvalidOperationException("受け渡し可能なアイテムを選択してください");
             var me = Plugin.PlayerState.ContentId;
-            var roster = DeliveryRoster(me);
             if (to == 0) throw new InvalidOperationException("A側で「受取キャラB」を選択してください");
             senderAccount = LiveAccount();
             if (senderAccount == 0) throw new InvalidOperationException("Aのゲーム内アカウント情報の読み込み待ちです");
@@ -168,25 +170,16 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
                 throw new InvalidOperationException("B側も更新して受取確認をオンにしてください");
             if (receiverMembership.AccountId == senderAccount)
                 throw new InvalidOperationException("同じゲームアカウントのキャラは同時に受け渡しできません");
-            var skipped = 0;
-            roster = roster.Where(c =>
-            {
-                if (c.Id == me) return true;
-                if (c.Id == to) return false;
-                var member = Read<Membership>(MembershipPath(c.Id));
-                if (member?.CharacterId == c.Id) return member.AccountId == senderAccount;
-                skipped++;
-                return false;
-            }).ToArray();
+            var roster = DeliveryRoster(me,to);
             if (!Receivers().Any(x=>x.ContentId == to)) throw new InvalidOperationException("選択したBの受取待機が確認できません");
             if (Busy("Dropbox.IsBusy") || Busy("AutoRetainer.PluginState.GetMultiModeStatus") || Busy("Lifestream.IsBusy"))
                 throw new InvalidOperationException("Dropbox・AutoRetainerマルチモード・Lifestreamを待機状態にしてください");
             Directory.CreateDirectory(Folder);
-            accountLease = Lease($"submarine-cycle-{roster[0].Account}.lock");
+            accountLease = Lease($"automation-account-{senderAccount}.lock");
             recipientLease = Lease($"trade-recipient-{to}.lock");
             recipient = to;
             Report.Clear();
-            if (skipped > 0) Report.Add($"所属未確認の登録キャラ {skipped} 人を除外。対象にするには更新後に各キャラで一度ログインしてください。");
+            Report.Add($"送り元 {roster.Length} 人：{string.Join("、", roster.Select(c => c.Name))}");
             donors.Clear();
             var stock = items.SelectMany(SavedStock).ToArray();
             foreach (var c in roster.OrderByDescending(c => c.Id == me)
