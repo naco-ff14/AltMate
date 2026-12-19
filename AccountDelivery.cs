@@ -190,9 +190,14 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
                 senders[member.CharacterId] = new(member.CharacterId, $"{name}@{world}");
         }
         lobbyVerifiedDonors.Clear();
-        foreach (var path in Directory.EnumerateFiles(Folder,$"delivery-roster-{current}-*.json"))
+        var lists = Directory.EnumerateFiles(Folder,"delivery-roster-*-*.json")
+            .Select(path => (Parts:Path.GetFileNameWithoutExtension(path).Split('-'), Members:Read<Sender[]>(path) ?? []))
+            .Where(list => list.Parts.Length == 4).ToArray();
+        var origins = lists.Where(list => list.Members.Any(member => member.Id == current))
+            .Select(list => list.Parts[2]).Append(current.ToString()).ToHashSet();
+        foreach (var list in lists.Where(list => origins.Contains(list.Parts[2])))
         {
-            foreach (var member in Read<Sender[]>(path) ?? [])
+            foreach (var member in list.Members)
             {
                 if (member.Id == 0 || member.Id == to || member.Id == current || string.IsNullOrWhiteSpace(member.Name)) continue;
                 senders[member.Id] = member;
@@ -260,8 +265,10 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     }
     private void BeginDonor()
     {
+        ClearResumeFile();
         if (donors.Count == 0) { step = Step.Idle; Stop("全対象キャラの処理完了"); return; }
         donor = donors.Dequeue();
+        activeResumeFile = ResumePath(donor.Id);
         connectNextSender = false;
         pendingKey = 0;
         visited.Clear();
@@ -510,6 +517,11 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     }
     internal void Stop(string reason = "手動停止")
     {
+        if (Running && donor.Id != 0)
+        {
+            try { SaveResume(); }
+            catch (Exception ex) { Plugin.Log.Warning(ex,"Could not save delivery resume state"); reason += "（再開情報の保存失敗）"; }
+        }
         queueScan?.Dispose();
         queueScan = null;
         Status = reason;
