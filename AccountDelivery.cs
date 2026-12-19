@@ -257,6 +257,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     }
     private void Enter(Step value, string message, int seconds = 150)
     {
+        mismatchSince = 0;
         step = value;
         requested = false;
         deadline = Environment.TickCount64 + seconds * 1000L;
@@ -471,6 +472,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         return receipt?.Nonce == nonce && DateTime.UtcNow - receipt.Seen < TimeSpan.FromSeconds(4) ? receipt : null;
     }
     private bool IsClose(IPlayerCharacter? b) => b != null && Vector3.Distance(b.Position,Plugin.ObjectTable.LocalPlayer!.Position) < 4f;
+    private long mismatchSince;
     private void PrepareTrade()
     {
         var b = TargetB();
@@ -478,9 +480,24 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         var receipt = CurrentReceipt();
         if (receipt == null) return;
         if (Busy("Dropbox.IsBusy")) throw new InvalidOperationException("Dropboxは使用中です");
+        if (!BagReady()) { Status = $"{donor.Name} — B到着、所持品の読み込み待ち"; return; }
         var live = BagCounts(items);
         if (manifest.Count != live.Count || manifest.Any(p=>live.GetValueOrDefault(p.Key)!=p.Value))
-            throw new InvalidOperationException("回収後に所持数が変わりました");
+        {
+            var now = Environment.TickCount64;
+            if (mismatchSince == 0)
+            {
+                mismatchSince = now;
+                AuditInventory("B到着時の数量不一致");
+            }
+            Status = $"{donor.Name} — B到着、回収時の数量と再照合中";
+            if (now - mismatchSince < 10000) return;
+            var differences = manifest.Keys.Union(live.Keys)
+                .Where(k=>manifest.GetValueOrDefault(k)!=live.GetValueOrDefault(k))
+                .Select(k=>$"{Plugin.DataManager.GetExcelSheet<Item>().GetRow(k % Hq).Name}{(k >= Hq ? " HQ" : "")} {manifest.GetValueOrDefault(k)}→{live.GetValueOrDefault(k)}");
+            throw new InvalidOperationException("B到着時に所持数不一致（回収時→現在）：" + string.Join("、",differences));
+        }
+        mismatchSince = 0;
         if (!CheckEmptyQueue()) return;
         baseline = receipt.Counts;
         Plugin.TargetManager.Target = b;
