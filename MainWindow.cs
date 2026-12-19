@@ -314,6 +314,7 @@ public sealed partial class MainWindow : Window
                 DrawCrafterLeveling();
                 break;
             case MainSection.Items:
+                DrawAccountDelivery();
                 DrawItems();
                 break;
             case MainSection.Settings:
