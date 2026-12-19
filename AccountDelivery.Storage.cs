@@ -154,6 +154,7 @@ internal sealed unsafe partial class AccountDelivery
             {
                 var r=manager->GetRetainerBySortedIndex(i);
                 if (r==null || r->RetainerId==0 || visited.Contains(r->RetainerId)) continue;
+                if (!plugin.ItemInventory.MayHoldDeliveryItems(r->RetainerId,items)) continue;
                 var flag=11+i*10;
                 if (flag>=list->AtkValuesCount || !list->AtkValues[flag].Bool) throw new InvalidOperationException("呼び出せないリテイナーがいます");
                 selected=r->RetainerId;
