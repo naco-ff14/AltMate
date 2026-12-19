@@ -230,7 +230,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         var live = BagCounts(items);
         if (manifest.Count != live.Count || manifest.Any(p=>live.GetValueOrDefault(p.Key)!=p.Value))
             throw new InvalidOperationException("回収後に所持数が変わりました");
-        CheckEmptyQueue();
+        if (!CheckEmptyQueue()) return;
         baseline = receipt.Counts;
         Plugin.TargetManager.Target = b;
         Plugin.TargetManager.FocusTarget = b;
@@ -284,6 +284,8 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     }
     internal void Stop(string reason = "手動停止")
     {
+        queueScan?.Dispose();
+        queueScan = null;
         Status = reason;
         if (Running) Report.Add($"{donor.Name}：{reason}");
         step = Step.Idle;
