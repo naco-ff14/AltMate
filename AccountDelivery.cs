@@ -59,7 +59,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
                 throw new InvalidOperationException("AutoRetainerの同一アカウント名簿が取得できません。" + error);
             if (to == 0 || roster.Any(c => c.Id == to) || !plugin.CharacterLink.Peers.Any(x => x.ContentId == to))
                 throw new InvalidOperationException("別アカウントでオンラインのBを選択してください");
-            if (Busy("Dropbox.IsBusy") || Busy("AutoRetainer.GetMultiModeStatus") || Busy("Lifestream.IsBusy"))
+            if (Busy("Dropbox.IsBusy") || Busy("AutoRetainer.PluginState.GetMultiModeStatus") || Busy("Lifestream.IsBusy"))
                 throw new InvalidOperationException("Dropbox・AutoRetainerマルチモード・Lifestreamを待機状態にしてください");
             Directory.CreateDirectory(Folder);
             accountLease = Lease($"submarine-cycle-{roster[0].Account}.lock");
@@ -82,6 +82,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     private void BeginDonor()
     {
         if (!donors.TryDequeue(out donor)) { Stop("全対象キャラの処理完了"); return; }
+        pendingKey = 0;
         visited.Clear();
         selected = 0;
         closing = false;
