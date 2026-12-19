@@ -108,6 +108,36 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     private static void Action(string ipc) => Plugin.PluginInterface.GetIpcSubscriber<object>(ipc).InvokeAction();
     private static FileStream Lease(string name) => new(Path.Combine(Folder,name), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 
+    private static SubmarineCycle.Character[] DeliveryRoster(ulong current)
+    {
+        if (current == 0) throw new InvalidOperationException("送り元キャラのログイン情報を読み込み中です");
+        var roster = SubmarineCycle.GetConfirmedCharacters(current, out _);
+        if (roster.Any(c => c.Id == current)) return roster;
+
+        // The live IPC may be unavailable while AutoRetainer still has a saved registration.
+        var parent = Plugin.PluginInterface.ConfigDirectory.Parent;
+        var path = Path.Combine(parent?.FullName ?? "", "AutoRetainer", "DefaultConfig.json");
+        if (parent == null || !File.Exists(path))
+            throw new InvalidOperationException("AutoRetainerの名簿を取得できず、保存済みの登録情報も見つかりません");
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var document = JsonDocument.Parse(stream);
+        if (!document.RootElement.TryGetProperty("OfflineData", out var rows) || rows.ValueKind != JsonValueKind.Array)
+            throw new InvalidOperationException("AutoRetainerの保存データにキャラ名簿がありません");
+        var characters = new Dictionary<ulong, SubmarineCycle.Character>();
+        foreach (var row in rows.EnumerateArray())
+        {
+            if (row.ValueKind != JsonValueKind.Object ||
+                !row.TryGetProperty("CID", out var cid) || !ulong.TryParse(cid.ToString(), out var id) || id == 0 ||
+                !row.TryGetProperty("ServiceAccount", out var slot) || !int.TryParse(slot.ToString(), out var account) || account < 0 ||
+                !row.TryGetProperty("Name", out var name) || name.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(name.GetString()) ||
+                !row.TryGetProperty("World", out var world) || world.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(world.GetString())) continue;
+            characters[id] = new(id, $"{name.GetString()}@{world.GetString()}", account);
+        }
+        if (!characters.TryGetValue(current, out var me))
+            throw new InvalidOperationException("操作中の送り元がAutoRetainerの保存済み登録名簿に見つかりません");
+        return characters.Values.Where(c => c.Account == me.Account).OrderByDescending(c => c.Id == current).ThenBy(c => c.Name).ToArray();
+    }
+
     internal void Start(ulong to, IEnumerable<uint> selectedItems)
     {
         if (Running) return;
@@ -117,9 +147,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             if (items.Count == 0 || items.Any(id => !Plugin.DataManager.GetExcelSheet<Item>().TryGetRow(id, out var row) || row.IsUntradable))
                 throw new InvalidOperationException("受け渡し可能なアイテムを選択してください");
             var me = Plugin.PlayerState.ContentId;
-            var roster = SubmarineCycle.GetConfirmedCharacters(me, out var error);
-            if (error.Length != 0 || roster.Length == 0 || !roster.Any(c => c.Id == me))
-                throw new InvalidOperationException("AutoRetainerの同一アカウント名簿が取得できません。" + error);
+            var roster = DeliveryRoster(me);
             if (to == 0) throw new InvalidOperationException("A側で「受取キャラB」を選択してください");
             senderAccount = LiveAccount();
             if (senderAccount == 0) throw new InvalidOperationException("Aのゲーム内アカウント情報の読み込み待ちです");
