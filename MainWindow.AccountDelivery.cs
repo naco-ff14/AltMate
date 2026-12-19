@@ -90,15 +90,25 @@ public sealed partial class MainWindow
         ImGui.TreePop();
     }
 
+    private long rosterPreviewAt;
+    private uint trialItem;
+    private string trialDestination = "";
+    private string rosterPreviewKey = "";
     private void DrawAccountDelivery()
     {
         if (!ImGui.CollapsingHeader("アカウント内アイテム受け渡し")) return;
         var service = plugin.AccountDelivery;
         var receive = service.ReceiveEnabled;
         if (ImGui.Checkbox("Bとして受け取りを確認する",ref receive)) service.ReceiveEnabled = receive;
-        ImGui.TextWrapped("B側でDropboxの自動受取を設定し、受け取り確認を有効にしてください。送り元はAltMateでログインを確認し、ゲーム内のアカウント情報がAと一致したキャラです。初回は対象キャラごとに更新後一度ログインしてください。");
-        if (!service.Running)
+        ImGui.TextWrapped("B側でDropboxの自動受取を設定し、受け取り確認を有効にしてください。キャラクター選択画面で一覧を読み込み、Aでログインすると、同じ一覧に表示されたキャラも送り元に登録されます。");
+        if (service.DiscoveryActive)
         {
+            if (ImGui.Button("名簿確認を停止")) service.FinishDiscovery("名簿確認を停止しました");
+        }
+        else if (!service.Running)
+        {
+            var resume = service.ResumeLabel();
+            if (resume != null && ImGui.Button(resume)) { service.Resume(); return; }
             var peers = service.Receivers();
             if (peers.Length == 0) ImGui.TextWrapped("受取待機中のBが見つかりません。両側を同じ版に更新し、B側で受取確認をオンにしてください。");
             var b = peers.FirstOrDefault(p=>p.ContentId==deliveryTarget);
@@ -122,7 +132,38 @@ public sealed partial class MainWindow
             foreach (var item in deliveryItems.ToArray())
                 if (ImGui.SmallButton($"解除：{item.Value}##{item.Key}")) deliveryItems.Remove(item.Key);
             DrawDeliveryStock(service);
-            if (ImGui.Button("回収・受け渡し開始")) service.Start(deliveryTarget,deliveryItems.Keys);
+            if (Plugin.PlayerState.CharacterName == "Tomo Peony" && ImGui.TreeNode("Tomoの1個取り出しテスト"))
+            {
+                if (!deliveryItems.ContainsKey(trialItem)) trialItem = deliveryItems.Keys.FirstOrDefault();
+                if (ImGui.BeginCombo("テスト品",deliveryItems.GetValueOrDefault(trialItem) ?? "上の検索で品を追加"))
+                {
+                    foreach (var entry in deliveryItems)
+                        if (ImGui.Selectable(entry.Value,entry.Key == trialItem)) trialItem = entry.Key;
+                    ImGui.EndCombo();
+                }
+                ImGui.InputText("テスト移動先ワールド",ref trialDestination,64);
+                if (trialItem != 0 && trialDestination.Trim().Length > 0 && ImGui.Button("1個取り出して移動後に照合"))
+                {
+                    service.StartSingleItemTrial(trialItem,trialDestination);
+                    ImGui.TreePop();
+                    return;
+                }
+                ImGui.TreePop();
+            }
+            var previewKey = $"{Plugin.PlayerState.ContentId}/{deliveryTarget}/{plugin.ItemInventory.Revision}/" + string.Join(",",deliveryItems.Keys);
+            if (previewKey != rosterPreviewKey || Environment.TickCount64 >= rosterPreviewAt)
+            {
+                service.Preview(deliveryTarget,deliveryItems.Keys);
+                rosterPreviewKey = previewKey;
+                rosterPreviewAt = Environment.TickCount64 + 5000;
+            }
+            var names = service.PreviewNames.ToArray();
+            ImGui.TextWrapped($"対象 {names.Length} キャラ（現在の所持品・保存済み在庫）");
+            foreach (var name in names) ImGui.TextUnformatted(name);
+            if (deliveryItems.Count > 0 && ImGui.Button("別DCを含む名簿を更新（ログアウトします）"))
+                service.Discover(deliveryItems.Keys);
+            if (names.Length > 0 && !service.DiscoveryActive && ImGui.Button("回収・受け渡し開始"))
+                service.Start(deliveryTarget,deliveryItems.Keys);
         }
         else if (ImGui.Button("受け渡し停止")) service.Stop();
         ImGui.TextWrapped(service.Status);

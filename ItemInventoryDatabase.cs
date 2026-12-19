@@ -44,6 +44,14 @@ internal sealed class ItemInventoryDatabase : IDisposable
     private long revision;
     private bool indexesDirty;
 
+    // A missing snapshot means the retainer still needs inspection.
+    internal bool MayHoldDeliveryItems(ulong retainerId, HashSet<uint> items)
+    {
+        var key = new SnapshotKey($"retainer:{retainerId}", ItemStorageKind.Retainer, "combined");
+        lock (gate)
+            return !snapshots.TryGetValue(key, out var rows) || rows.Any(r => r.Quantity > 0 && items.Contains(r.ItemId));
+    }
+
     internal long Revision => Interlocked.Read(ref revision);
 
     internal ItemInventoryDatabase(string path, string legacyJsonPath)

@@ -22,13 +22,15 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     private Step step;
     private HashSet<uint> items = new();
     private ulong recipient;
+    private ulong deliveryOrigin;
+    private readonly HashSet<ulong> lobbyVerifiedDonors = new();
+    private bool connectNextSender;
     private long next, deadline;
     private bool requested, dropOwned, lsOwned, suppressedByUs;
     private FileStream? accountLease, recipientLease;
     private readonly HashSet<ulong> visited = new();
     private ulong selected;
     private bool closing, localReady;
-    private uint travelZone;
     private string? travelWorld;
     private Dictionary<uint,int> manifest = new(), baseline = new();
     private string nonce = "";
@@ -88,18 +90,55 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         var native = (FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)player.Address;
         return native->ContentId == Plugin.PlayerState.ContentId ? native->AccountId : 0;
     }
+    private Dictionary<ulong, (string Name, string World)> lobbyCharacters = new();
+    private void CaptureLobbyCharacters()
+    {
+        var lobby = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentLobby.Instance();
+        if (lobby == null || lobby->CharaSelectAddonId == 0) return;
+        var entries = lobby->LobbyData.CharaSelectEntries;
+        if (entries.Count <= 0 || entries.Count > 128) return;
+        var batch = new Dictionary<ulong, (string Name, string World)>();
+        for (int i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i].Value;
+            if (entry == null || entry->ContentId == 0 || !entry->IsNotLocked()) continue;
+            var name = entry->NameString;
+            var world = entry->HomeWorldNameString;
+            if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(world))
+                batch[entry->ContentId] = (name,world);
+        }
+        lobbyCharacters = batch;
+    }
+
     private void ObserveLogin(long now)
     {
         if (now < nextObservation) return;
         nextObservation = now + 2000;
+        if (!Plugin.ClientState.IsLoggedIn)
+        {
+            CaptureLobbyCharacters();
+            return;
+        }
         var account = LiveAccount();
         var id = Plugin.PlayerState.ContentId;
-        if (account == 0 || id == 0 || (observedCharacter == id && observedAccount == account)) return;
+        if (account == 0 || id == 0) return;
+        if (observedCharacter == id && observedAccount == account && lobbyCharacters.Count == 0) return;
         Directory.CreateDirectory(Folder);
         var name = Plugin.PlayerState.CharacterName;
         var world = Plugin.PlayerState.HomeWorld.Value.Name.ToString();
         if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(world)) return;
         WriteAtomic(MembershipPath(id), new Membership(id,account,name,world));
+        if (lobbyCharacters.TryGetValue(id, out var anchor) && anchor.Name == name && anchor.World == world)
+        {
+            foreach (var (cid, row) in lobbyCharacters)
+            {
+                if (cid == id) continue;
+                var existing = Read<Membership>(MembershipPath(cid));
+                if (existing != null && existing.AccountId != account) continue;
+                WriteAtomic(MembershipPath(cid), new Membership(cid,account,row.Name,row.World));
+            }
+        }
+        lobbyCharacters.Clear();
         observedCharacter = id;
         observedAccount = account;
     }
@@ -123,7 +162,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     private static void Action(string ipc) => Plugin.PluginInterface.GetIpcSubscriber<object>(ipc).InvokeAction();
     private static FileStream Lease(string name) => new(Path.Combine(Folder,name), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 
-    private Sender[] DeliveryRoster(ulong current, ulong to)
+    private Sender[] DeliveryRoster(ulong current, ulong to, ulong account)
     {
         var senders = new Dictionary<ulong, Sender>();
         var me = Plugin.PlayerState.CharacterName;
@@ -136,7 +175,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         {
             var member = Read<Membership>(path);
             if (member == null || member.CharacterId == 0 || member.CharacterId == current ||
-                member.CharacterId == to || member.AccountId != senderAccount) continue;
+                member.CharacterId == to || member.AccountId != account) continue;
             var name = member.Name;
             var world = member.World;
             if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(world))
@@ -148,6 +187,21 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             }
             if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(world))
                 senders[member.CharacterId] = new(member.CharacterId, $"{name}@{world}");
+        }
+        lobbyVerifiedDonors.Clear();
+        var lists = Directory.EnumerateFiles(Folder,"delivery-roster-*-*.json")
+            .Select(path => (Parts:Path.GetFileNameWithoutExtension(path).Split('-'), Members:Read<Sender[]>(path) ?? []))
+            .Where(list => list.Parts.Length == 4).ToArray();
+        var origins = lists.Where(list => list.Members.Any(member => member.Id == current))
+            .Select(list => list.Parts[2]).Append(current.ToString()).ToHashSet();
+        foreach (var list in lists.Where(list => origins.Contains(list.Parts[2])))
+        {
+            foreach (var member in list.Members)
+            {
+                if (member.Id == 0 || member.Id == to || member.Id == current || string.IsNullOrWhiteSpace(member.Name)) continue;
+                senders[member.Id] = member;
+                lobbyVerifiedDonors.Add(member.Id);
+            }
         }
         return senders.Values.OrderBy(c=>c.Name).ToArray();
     }
@@ -181,7 +235,10 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
                 throw new InvalidOperationException("B側も更新して受取確認をオンにしてください");
             if (receiverMembership.AccountId == senderAccount)
                 throw new InvalidOperationException("同じゲームアカウントのキャラは同時に受け渡しできません");
-            var roster = DeliveryRoster(me,to);
+            var roster = PlannedSenders(to,items);
+            if (roster.Length == 0) throw new InvalidOperationException("対象品の保存済み在庫がある送り元は0キャラです");
+            if (!roster.Select(c=>c.Id).SequenceEqual(preview.Select(c=>c.Id)))
+                throw new InvalidOperationException("在庫または所属情報が変わりました。対象一覧を更新してください");
             if (!Receivers().Any(x=>x.ContentId == to)) throw new InvalidOperationException("選択したBの受取待機が確認できません");
             if (Busy("Dropbox.IsBusy") || AutoRetainerState("GetMultiModeStatus") || Busy("Lifestream.IsBusy"))
                 throw new InvalidOperationException("Dropbox・AutoRetainerマルチモード・Lifestreamを待機状態にしてください");
@@ -189,19 +246,18 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             accountLease = Lease($"automation-account-{senderAccount}.lock");
             recipientLease = Lease($"trade-recipient-{to}.lock");
             recipient = to;
+            deliveryOrigin = me;
             Report.Clear();
             Report.Add($"送り元 {roster.Length} 人：{string.Join("、", roster.Select(c => c.Name))}");
             donors.Clear();
-            var stock = items.SelectMany(SavedStock).ToArray();
-            foreach (var c in roster.OrderByDescending(c => c.Id == me)
-                         .ThenByDescending(c => stock.Any(row => BelongsTo(row, c))))
-                donors.Enqueue(c);
+            foreach (var c in roster) donors.Enqueue(c);
             BeginDonor();
         }
         catch (Exception ex) { Stop(ex.Message); }
     }
     private void Enter(Step value, string message, int seconds = 150)
     {
+        mismatchSince = 0;
         step = value;
         requested = false;
         deadline = Environment.TickCount64 + seconds * 1000L;
@@ -209,21 +265,35 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     }
     private void BeginDonor()
     {
-        if (donors.Count == 0) { step = Step.Idle; Stop("全対象キャラの処理完了"); return; }
+        ClearResumeFile();
+        if (donors.Count == 0) { AuditInventory("全対象キャラの処理完了"); step = Step.Idle; Stop("全対象キャラの処理完了"); return; }
+        auditWorld = null;
+        teleportTerritory = 0;
         donor = donors.Dequeue();
+        activeResumeFile = ResumePath(donor.Id);
+        connectNextSender = false;
         pendingKey = 0;
+        confirmedBags = null;
         visited.Clear();
         selected = 0;
         closing = false;
         manifest.Clear();
         baseline.Clear();
-        travelZone = 0;
         travelWorld = null;
         Enter(Step.Login,"キャラクター切替待ち",300);
     }
     private void Update(IFramework framework)
     {
         var now = Environment.TickCount64;
+        if (discoveryActive)
+        {
+            if (now >= nextDiscoveryTick)
+            {
+                nextDiscoveryTick = now + 750;
+                try { TickDiscovery(now); } catch (Exception ex) { FinishDiscovery(ex.Message); }
+            }
+            return;
+        }
         try { ObserveLogin(now); }
         catch (IOException) { /* Retry on the next observation. */ }
         catch (UnauthorizedAccessException) { /* Storage may be temporarily unavailable. */ }
@@ -236,8 +306,26 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             if (ReceiveEnabled && localReady) { Advertise(); UpdateReceipt(); }
             else if (advertised != 0) Withdraw();
             if (!Running) return;
+            if (localReady && auditWorld != null && Plugin.PlayerState.ContentId == donor.Id &&
+                Plugin.PlayerState.CurrentWorld.Value.Name.ToString() == auditWorld && BagReady())
+            {
+                AuditInventory("ワールド移動後",auditWorld);
+                auditWorld = null;
+            }
             if (now > deadline) throw new InvalidOperationException(Status + "：時間切れ");
-            if (!localReady) return;
+            if (!localReady)
+            {
+                if (step == Step.Login && connectNextSender && !Plugin.ClientState.IsLoggedIn &&
+                    !Busy("Lifestream.IsBusy") && Busy("Lifestream.CanAutoLogin"))
+                {
+                    var parts = donor.Name.Split('@');
+                    if (parts.Length != 2 || !Plugin.PluginInterface.GetIpcSubscriber<string,string,bool>("Lifestream.ConnectAndLogin").InvokeFunc(parts[0],parts[1]))
+                        throw new InvalidOperationException("次の送り元へのログインを開始できません");
+                    connectNextSender = false;
+                    lsOwned = true;
+                }
+                return;
+            }
             if (Plugin.Condition.Any(ConditionFlag.InCombat, ConditionFlag.Unconscious, ConditionFlag.BoundByDuty))
                 throw new InvalidOperationException("戦闘中・戦闘不能・コンテンツ中のため停止");
             if (step == Step.Login)
@@ -246,12 +334,22 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
                 {
                     var actual = LiveAccount();
                     if (actual == 0) return;
-                    if (actual != senderAccount) throw new InvalidOperationException("送り元の所属が変わったため回収を停止しました");
+                    if (actual != senderAccount && (donor.Id == deliveryOrigin || !lobbyVerifiedDonors.Contains(donor.Id))) throw new InvalidOperationException("送り元の所属が変わったため回収を停止しました");
                     Enter(Step.Saddle,"チョコボかばんから回収");
                 }
                 else if (!AutoRetainerLoaded)
                 {
-                    Status = $"{donor.Name} — AutoRetainerが無効のため手動ログイン待ち";
+                    if (!requested && !Busy("Lifestream.IsBusy"))
+                    {
+                        var logout = Plugin.PluginInterface.GetIpcSubscriber<int>("Lifestream.Logout");
+                        if (logout.HasFunction && Plugin.PluginInterface.GetIpcSubscriber<string,string,bool>("Lifestream.ConnectAndLogin").HasFunction)
+                        {
+                            logout.InvokeFunc();
+                            requested = connectNextSender = lsOwned = true;
+                            Status = $"{donor.Name} — Lifestreamでキャラ切替中";
+                        }
+                        else Status = $"{donor.Name} — 手動ログイン待ち";
+                    }
                 }
                 else if (!requested && !AutoRetainerState("IsBusy"))
                 {
@@ -266,7 +364,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
                 case Step.Saddle: CollectSaddle(); break;
                 case Step.Bell: ApproachBell(); break;
                 case Step.Retainers: CollectRetainers(); break;
-                case Step.Travel: ApproachRecipient(); break;
+                case Step.Travel: if (trialWorld != null) VerifyTrialTravel(); else ApproachRecipient(); break;
                 case Step.Prepare: PrepareTrade(); break;
                 case Step.Trading: VerifyTrade(); break;
             }
@@ -276,7 +374,16 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
 
     private void Collected()
     {
+        if (Plugin.Condition[ConditionFlag.OccupiedSummoningBell] || !BagReady()) return;
+        VerifyCollectedBags("呼び鈴を閉じた後");
+        AuditInventory("呼び鈴終了後の照合完了");
         RestoreRetainer();
+        if (trialWorld != null)
+        {
+            if (trialKey == 0) { Stop("テスト対象品はリテイナーにありませんでした"); return; }
+            Enter(Step.Travel,"1個取り出し確認済み。ワールド移動",360);
+            return;
+        }
         manifest = BagCounts(items);
         if (manifest.Count == 0)
         {
@@ -297,23 +404,22 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     private void ApproachRecipient()
     {
         if (Busy("Lifestream.IsBusy")) return;
+        if (!BagReady()) return;
+        VerifyCollectedBags("Bへの移動前後");
         lsOwned = false;
         var b = Receivers().FirstOrDefault(x => x.ContentId == recipient);
         if (b == null) { Status = $"{donor.Name} — Bのオンライン情報待ち"; return; }
         if (b.WorldName != Plugin.PlayerState.CurrentWorld.Value.Name.ToString())
         {
             if (travelWorld == b.WorldName) return;
-            if (!Plugin.PluginInterface.GetIpcSubscriber<string,bool>("Lifestream.ChangeWorld").InvokeFunc(b.WorldName))
-                throw new InvalidOperationException("Bのワールドへ移動できません");
+            ChangeDeliveryWorld(b.WorldName);
             travelWorld = b.WorldName;
             lsOwned = true;
             return;
         }
         if (b.TerritoryType != Plugin.ClientState.TerritoryType)
         {
-            if (travelZone == b.TerritoryType) return;
             TeleportTo(b.TerritoryType);
-            travelZone = b.TerritoryType;
             return;
         }
         var target = TargetB();
@@ -325,13 +431,28 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     }
     private void TeleportTo(uint territory)
     {
-        foreach (var a in Plugin.DataManager.GetExcelSheet<Aetheryte>().Where(a => a.IsAetheryte && a.Territory.RowId == territory))
+        var now = Environment.TickCount64;
+        if (teleportTerritory != territory)
         {
-            if (!Plugin.PluginInterface.GetIpcSubscriber<uint,byte,bool>("Lifestream.Teleport").InvokeFunc(a.RowId,0)) continue;
-            lsOwned = true;
-            return;
+            teleportTerritory = territory;
+            teleportStarted = now;
+            nextTeleport = 0;
         }
-        throw new InvalidOperationException("目的地に直接テレポできません。到達可能なエーテライトのあるエリアで待ち合わせてください");
+        if (now < nextTeleport) return;
+        nextTeleport = now + 2500;
+        var list = Plugin.DeliveryAetherytes;
+        var destination = list.FirstOrDefault(a => a.TerritoryId == territory && a.AetheryteData.Value.IsAetheryte);
+        var name = Plugin.DataManager.GetExcelSheet<TerritoryType>().GetRow(territory).PlaceName.Value.Name.ToString();
+        var detail = destination == null ? $"Aのテレポ一覧に目的地なし（一覧{list.Length}件）" :
+            $"テレポ受付・到着待ち（エーテライト{destination.AetheryteId}）";
+        Status = $"{donor.Name} — {name}：{detail}";
+        if (now - teleportStarted > 45000) throw new InvalidOperationException(Status + "：時間切れ");
+        if (destination == null || Plugin.Condition[ConditionFlag.Casting]) return;
+        if (Plugin.PluginInterface.GetIpcSubscriber<uint,byte,bool>("Lifestream.Teleport").InvokeFunc(destination.AetheryteId,destination.SubIndex))
+        {
+            lsOwned = true;
+            nextTeleport = now + 15000;
+        }
     }
     private sealed record ReceiptRequest(string Nonce, ulong From, ulong FromObjectId, ulong To, uint[] Items, DateTime Created);
     private sealed record Receipt(string Nonce, Dictionary<uint,int> Counts, DateTime Seen);
@@ -363,6 +484,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         return receipt?.Nonce == nonce && DateTime.UtcNow - receipt.Seen < TimeSpan.FromSeconds(4) ? receipt : null;
     }
     private bool IsClose(IPlayerCharacter? b) => b != null && Vector3.Distance(b.Position,Plugin.ObjectTable.LocalPlayer!.Position) < 4f;
+    private long mismatchSince;
     private void PrepareTrade()
     {
         var b = TargetB();
@@ -370,9 +492,24 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         var receipt = CurrentReceipt();
         if (receipt == null) return;
         if (Busy("Dropbox.IsBusy")) throw new InvalidOperationException("Dropboxは使用中です");
+        if (!BagReady()) { Status = $"{donor.Name} — B到着、所持品の読み込み待ち"; return; }
         var live = BagCounts(items);
         if (manifest.Count != live.Count || manifest.Any(p=>live.GetValueOrDefault(p.Key)!=p.Value))
-            throw new InvalidOperationException("回収後に所持数が変わりました");
+        {
+            var now = Environment.TickCount64;
+            if (mismatchSince == 0)
+            {
+                mismatchSince = now;
+                AuditInventory("B到着時の数量不一致");
+            }
+            Status = $"{donor.Name} — B到着、回収時の数量と再照合中";
+            if (now - mismatchSince < 10000) return;
+            var differences = manifest.Keys.Union(live.Keys)
+                .Where(k=>manifest.GetValueOrDefault(k)!=live.GetValueOrDefault(k))
+                .Select(k=>$"{Plugin.DataManager.GetExcelSheet<Item>().GetRow(k % Hq).Name}{(k >= Hq ? " HQ" : "")} {manifest.GetValueOrDefault(k)}→{live.GetValueOrDefault(k)}");
+            throw new InvalidOperationException("B到着時に所持数不一致（回収時→現在）：" + string.Join("、",differences));
+        }
+        mismatchSince = 0;
         if (!CheckEmptyQueue()) return;
         baseline = receipt.Counts;
         Plugin.TargetManager.Target = b;
@@ -427,11 +564,20 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     }
     internal void Stop(string reason = "手動停止")
     {
+        if (Running) AuditInventory("停止", reason);
+        if (Running && donor.Id != 0 && trialWorld == null)
+        {
+            try { SaveResume(); }
+            catch (Exception ex) { Plugin.Log.Warning(ex,"Could not save delivery resume state"); reason += "（再開情報の保存失敗）"; }
+        }
         queueScan?.Dispose();
         queueScan = null;
         Status = reason;
         if (Running) Report.Add($"{donor.Name}：{reason}");
         step = Step.Idle;
+        trialWorld = null;
+        trialKey = 0;
+        trialNumeric = false;
         foreach (var cleanup in new System.Action[]{CloseDropbox, ClearReceipt, StopWalk, RestoreRetainer, StopTravel})
             try { cleanup(); } catch (Exception ex) { Plugin.Log.Warning(ex,"Delivery cleanup failed"); }
         accountLease?.Dispose(); accountLease = null;
@@ -444,6 +590,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     }
     public void Dispose()
     {
+        if (discoveryActive) FinishDiscovery("名簿確認を停止");
         Plugin.Framework.Update -= Update;
         Withdraw();
         Stop();
