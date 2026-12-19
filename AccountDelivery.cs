@@ -31,7 +31,6 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     private readonly HashSet<ulong> visited = new();
     private ulong selected;
     private bool closing, localReady;
-    private uint travelZone;
     private string? travelWorld;
     private Dictionary<uint,int> manifest = new(), baseline = new();
     private string nonce = "";
@@ -266,7 +265,9 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     private void BeginDonor()
     {
         ClearResumeFile();
-        if (donors.Count == 0) { step = Step.Idle; Stop("全対象キャラの処理完了"); return; }
+        if (donors.Count == 0) { AuditInventory("全対象キャラの処理完了"); step = Step.Idle; Stop("全対象キャラの処理完了"); return; }
+        auditWorld = null;
+        teleportTerritory = 0;
         donor = donors.Dequeue();
         activeResumeFile = ResumePath(donor.Id);
         connectNextSender = false;
@@ -276,7 +277,6 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         closing = false;
         manifest.Clear();
         baseline.Clear();
-        travelZone = 0;
         travelWorld = null;
         Enter(Step.Login,"キャラクター切替待ち",300);
     }
@@ -304,6 +304,12 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             if (ReceiveEnabled && localReady) { Advertise(); UpdateReceipt(); }
             else if (advertised != 0) Withdraw();
             if (!Running) return;
+            if (localReady && auditWorld != null && Plugin.PlayerState.ContentId == donor.Id &&
+                Plugin.PlayerState.CurrentWorld.Value.Name.ToString() == auditWorld && BagReady())
+            {
+                AuditInventory("ワールド移動後",auditWorld);
+                auditWorld = null;
+            }
             if (now > deadline) throw new InvalidOperationException(Status + "：時間切れ");
             if (!localReady)
             {
@@ -393,17 +399,14 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         if (b.WorldName != Plugin.PlayerState.CurrentWorld.Value.Name.ToString())
         {
             if (travelWorld == b.WorldName) return;
-            if (!Plugin.PluginInterface.GetIpcSubscriber<string,bool>("Lifestream.ChangeWorld").InvokeFunc(b.WorldName))
-                throw new InvalidOperationException("Bのワールドへ移動できません");
+            ChangeDeliveryWorld(b.WorldName);
             travelWorld = b.WorldName;
             lsOwned = true;
             return;
         }
         if (b.TerritoryType != Plugin.ClientState.TerritoryType)
         {
-            if (travelZone == b.TerritoryType) return;
             TeleportTo(b.TerritoryType);
-            travelZone = b.TerritoryType;
             return;
         }
         var target = TargetB();
@@ -415,13 +418,28 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     }
     private void TeleportTo(uint territory)
     {
-        foreach (var a in Plugin.DataManager.GetExcelSheet<Aetheryte>().Where(a => a.IsAetheryte && a.Territory.RowId == territory))
+        var now = Environment.TickCount64;
+        if (teleportTerritory != territory)
         {
-            if (!Plugin.PluginInterface.GetIpcSubscriber<uint,byte,bool>("Lifestream.Teleport").InvokeFunc(a.RowId,0)) continue;
-            lsOwned = true;
-            return;
+            teleportTerritory = territory;
+            teleportStarted = now;
+            nextTeleport = 0;
         }
-        throw new InvalidOperationException("目的地に直接テレポできません。到達可能なエーテライトのあるエリアで待ち合わせてください");
+        if (now < nextTeleport) return;
+        nextTeleport = now + 2500;
+        var list = Plugin.DeliveryAetherytes;
+        var destination = list.FirstOrDefault(a => a.TerritoryId == territory && a.AetheryteData.Value.IsAetheryte);
+        var name = Plugin.DataManager.GetExcelSheet<TerritoryType>().GetRow(territory).PlaceName.Value.Name.ToString();
+        var detail = destination == null ? $"Aのテレポ一覧に目的地なし（一覧{list.Length}件）" :
+            $"テレポ受付・到着待ち（エーテライト{destination.AetheryteId}）";
+        Status = $"{donor.Name} — {name}：{detail}";
+        if (now - teleportStarted > 45000) throw new InvalidOperationException(Status + "：時間切れ");
+        if (destination == null || Plugin.Condition[ConditionFlag.Casting]) return;
+        if (Plugin.PluginInterface.GetIpcSubscriber<uint,byte,bool>("Lifestream.Teleport").InvokeFunc(destination.AetheryteId,destination.SubIndex))
+        {
+            lsOwned = true;
+            nextTeleport = now + 15000;
+        }
     }
     private sealed record ReceiptRequest(string Nonce, ulong From, ulong FromObjectId, ulong To, uint[] Items, DateTime Created);
     private sealed record Receipt(string Nonce, Dictionary<uint,int> Counts, DateTime Seen);
@@ -517,6 +535,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     }
     internal void Stop(string reason = "手動停止")
     {
+        if (Running) AuditInventory("停止", reason);
         if (Running && donor.Id != 0)
         {
             try { SaveResume(); }
