@@ -68,7 +68,7 @@ public sealed partial class CharacterLinkCoordinator
             Mounted = Plugin.Condition[ConditionFlag.Mounted],
             MovementActionSentAtUnixMilliseconds = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
         };
-        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(message);
+        var bytes = PluginJson.SerializeToUtf8Bytes(message);
         lock (senderLock)
         {
             // The same sequence makes local UDP repeats idempotent at reception.

@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
@@ -325,7 +324,7 @@ internal sealed class ItemInventoryDatabase : IDisposable
             !File.Exists(legacyJsonPath)) return;
         try
         {
-            var rows = JsonSerializer.Deserialize<List<StoredItemRecord>>(File.ReadAllText(legacyJsonPath)) ?? new();
+            var rows = PluginJson.Deserialize<List<StoredItemRecord>>(File.ReadAllText(legacyJsonPath)) ?? new();
             var grouped = rows.GroupBy(x => new SnapshotKey(x.OwnerKey, x.StorageKind, x.StorageKey));
             PersistBatch(connection, grouped.Select(x => new SnapshotWrite(x.Key, x.ToArray())));
             File.Move(legacyJsonPath, legacyJsonPath + ".migrated", true);

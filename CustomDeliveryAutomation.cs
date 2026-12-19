@@ -641,7 +641,7 @@ internal sealed unsafe class CustomDeliveryAutomation
 
     private static bool Interact(uint residentId)
     {
-        var target = Plugin.ObjectTable.FirstOrDefault(obj => obj.DataId == residentId);
+        var target = Plugin.ObjectTable.FirstOrDefault(obj => obj.BaseId == residentId);
         if (target is null || target.Address == nint.Zero)
             return false;
         var system = TargetSystem.Instance();

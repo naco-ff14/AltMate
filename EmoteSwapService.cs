@@ -11,7 +11,6 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using System.Threading;
 
 namespace AltMate;
@@ -307,7 +306,7 @@ public sealed class EmoteSwapService : IDisposable
 
     private static void WriteJson(string path, object value)
         => WriteFileAtomically(path, Encoding.UTF8.GetBytes(
-            JsonSerializer.Serialize(value, new JsonSerializerOptions { WriteIndented = true })),
+            PluginJson.Serialize(value, indented: true)),
             replaceExisting: true);
 
     private static void WriteFileAtomically(string path, byte[] content, bool replaceExisting)

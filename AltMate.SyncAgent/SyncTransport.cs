@@ -63,7 +63,8 @@ internal sealed class SyncTransport(HttpClient client, SecureStore store)
         if (store.Exists("pending")) envelope = store.Load<SyncEnvelope>("pending");
         else
         {
-            using var document = JsonDocument.Parse(await File.ReadAllTextAsync(input, cancel));
+            using var document = SyncContract.TryParseSharedDocument(await File.ReadAllTextAsync(input, cancel))
+                ?? throw new JsonException("Invalid shared configuration envelope.");
             envelope = Exporter.Build(document.RootElement, identity.DeviceId, Convert.FromHexString(identity.HmacKey), File.GetLastWriteTimeUtc(input));
             if (envelope.Changes.Count == 0) return false;
             var fingerprint = Fingerprint(envelope);

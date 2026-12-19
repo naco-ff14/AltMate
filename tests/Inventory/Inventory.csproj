@@ -6,6 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../PluginJson.cs" Link="PluginJson.cs" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <Compile Include="../../ItemInventoryDatabase.cs" Link="ItemInventoryDatabase.cs" />
     <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.16" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />

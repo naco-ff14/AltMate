@@ -13,6 +13,7 @@ using System.Reflection;
         throw new Exception("Sale confirmation mismatch");
     Console.WriteLine("PASS: sell-only confirmation checks owner, HQ, quantity and item list.");
 }
+JsonCompatibilityRegression.Run();
 FollowRegression.Run();
 ZoneFollowHandoffRegression.Run();
 DutySectionFollowRegression.Run();

@@ -9,6 +9,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <Compile Remove="tests/**/*.cs" />
     <Compile Remove="AltMate.SyncAgent/**/*.cs;AltMate.SyncContracts/**/*.cs" />
     <!-- Share the tested transport/exporter without embedding the console entry point. -->

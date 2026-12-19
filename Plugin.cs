@@ -21,7 +21,6 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using Lumina.Excel.Sheets;
 
@@ -309,8 +308,7 @@ public sealed class Plugin : IDalamudPlugin
             if (!File.Exists(legacyPath))
                 return new Configuration();
 
-            var migrated = JsonSerializer.Deserialize<Configuration>(File.ReadAllText(legacyPath),
-                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            var migrated = PluginJson.Deserialize<Configuration>(File.ReadAllText(legacyPath));
             if (migrated is null)
                 return new Configuration();
 

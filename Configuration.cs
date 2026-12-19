@@ -166,8 +166,17 @@ public sealed class CustomDeliverySettings
     public uint PreferredNpcId { get; set; }
     public bool PrioritizeBonus { get; set; } = true;
     public bool AutoExchangeEnabled { get; set; }
+    // Keep the original property name for older shared configuration files.
+    private uint legacyExchangeItemId;
     [Obsolete("Use PurpleExchangeItemId and OrangeExchangeItemId.")]
-    public uint ExchangeItemId { get; set; }
+    public uint ExchangeItemId { get => legacyExchangeItemId; set => legacyExchangeItemId = value; }
+
+    internal uint ResolveExchangeItemId(bool purple)
+    {
+        var selected = purple ? PurpleExchangeItemId : OrangeExchangeItemId;
+        return selected == 0 ? legacyExchangeItemId : selected;
+    }
+
     public uint PurpleExchangeItemId { get; set; }
     public uint OrangeExchangeItemId { get; set; }
     public int ExchangeThreshold { get; set; } = 3500;

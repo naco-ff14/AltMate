@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.Json;
+using Newtonsoft.Json;
 using System.Threading;
 
 namespace AltMate;
@@ -12,7 +12,6 @@ internal sealed class SharedConfigurationStore : IDisposable
     private const string MutexName = "Local\\AltMate.SharedConfiguration.v1";
     private readonly Mutex mutex;
     private readonly string path;
-    private readonly JsonSerializerOptions jsonOptions = new() { WriteIndented = true };
     private long knownRevision;
     private Guid? knownRecoveryGeneration;
     private DateTime nextReadWarningUtc;
@@ -221,7 +220,11 @@ internal sealed class SharedConfigurationStore : IDisposable
         try
         {
             var text = File.ReadAllText(file);
-            var document = JsonSerializer.Deserialize<SharedDocument>(text, jsonOptions);
+            // Json.NET accepts extensions such as trailing commas. Reject them before
+            // promoting a file that older clients and the sync exporter cannot read.
+            using var validated = SyncContracts.SyncContract.TryParseSharedDocument(text)
+                ?? throw new JsonException("Invalid shared configuration envelope.");
+            var document = PluginJson.Deserialize<SharedDocument>(text);
             if (document?.Configuration is null || document.Revision is <= 0 or >= 9_007_199_254_740_990L)
                 throw new JsonException("Shared configuration envelope or revision is invalid.");
             return (ReadState.Ready, document, null);
@@ -261,7 +264,7 @@ internal sealed class SharedConfigurationStore : IDisposable
         var temporary = path + "." + Environment.ProcessId + ".tmp";
         try
         {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(document, jsonOptions));
+            File.WriteAllText(temporary, PluginJson.Serialize(document, indented: true));
             if (primaryState == ReadState.Missing)
             {
                 File.Move(temporary, path);
@@ -302,14 +305,14 @@ internal sealed class SharedConfigurationStore : IDisposable
         {
             current.TryGetValue(key, out var value);
             baseline.TryGetValue(key, out var before);
-            if (JsonSerializer.Serialize(value) == JsonSerializer.Serialize(before)) continue;
+            if (PluginJson.Serialize(value) == PluginJson.Serialize(before)) continue;
             if (value is null) target.Remove(key);
-            else target[key] = JsonSerializer.Deserialize<FollowOverrides>(JsonSerializer.Serialize(value))!;
+            else target[key] = PluginJson.Deserialize<FollowOverrides>(PluginJson.Serialize(value))!;
         }
     }
 
     private static Configuration Clone(Configuration source) =>
-        JsonSerializer.Deserialize<Configuration>(JsonSerializer.Serialize(source)) ?? new Configuration();
+        PluginJson.Deserialize<Configuration>(PluginJson.Serialize(source)) ?? new Configuration();
 
     private static void MergeInto(Configuration target, Configuration? incoming, bool preferIncomingSettings)
     {
@@ -454,8 +457,8 @@ internal sealed class SharedConfigurationStore : IDisposable
             target.SubmarineCycleLastReport = current.SubmarineCycleLastReport;
         MergeOverrideChanges(target.CharacterFollowOverrides, current.CharacterFollowOverrides, baseline.CharacterFollowOverrides);
         MergeOverrideChanges(target.PairFollowOverrides, current.PairFollowOverrides, baseline.PairFollowOverrides);
-        if (JsonSerializer.Serialize(current.CustomDeliverySettings) !=
-            JsonSerializer.Serialize(baseline.CustomDeliverySettings))
+        if (PluginJson.Serialize(current.CustomDeliverySettings) !=
+            PluginJson.Serialize(baseline.CustomDeliverySettings))
             target.CustomDeliverySettings = current.CustomDeliverySettings;
         if (!(current.HiddenCompactMenuSections ?? new HashSet<int>())
             .SetEquals(baseline.HiddenCompactMenuSections ?? new HashSet<int>()))
@@ -590,11 +593,11 @@ internal sealed class SharedConfigurationStore : IDisposable
 
     private sealed class SharedDocument
     {
-        [System.Text.Json.Serialization.JsonRequired]
+        [JsonRequired]
         public long Revision { get; set; }
-        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public Guid? RecoveryGeneration { get; set; }
-        [System.Text.Json.Serialization.JsonRequired]
+        [JsonRequired]
         public Configuration Configuration { get; set; } = new();
     }
 }
