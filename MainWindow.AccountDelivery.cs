@@ -91,6 +91,8 @@ public sealed partial class MainWindow
     }
 
     private long rosterPreviewAt;
+    private uint trialItem;
+    private string trialDestination = "";
     private string rosterPreviewKey = "";
     private void DrawAccountDelivery()
     {
@@ -130,6 +132,24 @@ public sealed partial class MainWindow
             foreach (var item in deliveryItems.ToArray())
                 if (ImGui.SmallButton($"解除：{item.Value}##{item.Key}")) deliveryItems.Remove(item.Key);
             DrawDeliveryStock(service);
+            if (Plugin.PlayerState.CharacterName == "Tomo Peony" && ImGui.TreeNode("Tomoの1個取り出しテスト"))
+            {
+                if (!deliveryItems.ContainsKey(trialItem)) trialItem = deliveryItems.Keys.FirstOrDefault();
+                if (ImGui.BeginCombo("テスト品",deliveryItems.GetValueOrDefault(trialItem) ?? "上の検索で品を追加"))
+                {
+                    foreach (var entry in deliveryItems)
+                        if (ImGui.Selectable(entry.Value,entry.Key == trialItem)) trialItem = entry.Key;
+                    ImGui.EndCombo();
+                }
+                ImGui.InputText("テスト移動先ワールド",ref trialDestination,64);
+                if (trialItem != 0 && trialDestination.Trim().Length > 0 && ImGui.Button("1個取り出して移動後に照合"))
+                {
+                    service.StartSingleItemTrial(trialItem,trialDestination);
+                    ImGui.TreePop();
+                    return;
+                }
+                ImGui.TreePop();
+            }
             var previewKey = $"{Plugin.PlayerState.ContentId}/{deliveryTarget}/{plugin.ItemInventory.Revision}/" + string.Join(",",deliveryItems.Keys);
             if (previewKey != rosterPreviewKey || Environment.TickCount64 >= rosterPreviewAt)
             {
