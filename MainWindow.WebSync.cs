@@ -56,7 +56,7 @@ public sealed partial class MainWindow
                     catch { webSyncInputError = Loc.L("ブラウザーで altmate-web.pages.dev を開いてください。", "Open altmate-web.pages.dev in your browser."); }
                 }
                 ImGui.BeginDisabled(state.Busy);
-                if (ImGui.Button(Loc.L("連携をキャンセル", "Cancel pairing"))) plugin.WebSync.Forget();
+                if (ImGui.Button(Loc.L("連携をキャンセル", "Cancel pairing"))) plugin.WebSync.CancelPairing();
                 ImGui.EndDisabled();
                 ImGui.TextWrapped(Loc.L("自分で発行したコードだけを登録してください。他の人に共有しないでください。", "Register only a code you generated yourself. Do not share it."));
             }
