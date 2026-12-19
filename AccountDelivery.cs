@@ -81,7 +81,8 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     }
     private void BeginDonor()
     {
-        if (!donors.TryDequeue(out donor)) { Stop("全対象キャラの処理完了"); return; }
+        if (donors.Count == 0) { step = Step.Idle; Stop("全対象キャラの処理完了"); return; }
+        donor = donors.Dequeue();
         pendingKey = 0;
         visited.Clear();
         selected = 0;
@@ -96,7 +97,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     {
         var now = Environment.TickCount64;
         if ((!ReceiveEnabled && !Running) || now < next) return;
-        next = now + 500;
+        next = now + (queueScan != null ? 100 : 500);
         try
         {
             localReady = Plugin.ClientState.IsLoggedIn && Plugin.PlayerState.IsLoaded &&
@@ -148,7 +149,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         var peer = plugin.CharacterLink.Peers.FirstOrDefault(x => x.ContentId == recipient);
         if (peer == null || peer.TerritoryType != Plugin.ClientState.TerritoryType ||
             peer.WorldName != Plugin.PlayerState.CurrentWorld.Value.Name.ToString()) return null;
-        return Plugin.ObjectTable.PlayerObjects.FirstOrDefault(x => x.GameObjectId == peer.PlayerObjectId &&
+        return Plugin.ObjectTable.PlayerObjects.OfType<IPlayerCharacter>().FirstOrDefault(x => x.GameObjectId == peer.PlayerObjectId &&
             x.Name.TextValue == peer.CharacterName && x.IsTargetable);
     }
     private void ApproachRecipient()
