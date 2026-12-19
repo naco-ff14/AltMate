@@ -88,18 +88,55 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         var native = (FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)player.Address;
         return native->ContentId == Plugin.PlayerState.ContentId ? native->AccountId : 0;
     }
+    private Dictionary<ulong, (string Name, string World)> lobbyCharacters = new();
+    private void CaptureLobbyCharacters()
+    {
+        var lobby = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentLobby.Instance();
+        if (lobby == null || lobby->CharaSelectAddonId == 0) return;
+        var entries = lobby->LobbyData.CharaSelectEntries;
+        if (entries.Count <= 0 || entries.Count > 128) return;
+        var batch = new Dictionary<ulong, (string Name, string World)>();
+        for (int i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i].Value;
+            if (entry == null || entry->ContentId == 0 || !entry->IsNotLocked()) continue;
+            var name = entry->NameString;
+            var world = entry->HomeWorldNameString;
+            if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(world))
+                batch[entry->ContentId] = (name,world);
+        }
+        lobbyCharacters = batch;
+    }
+
     private void ObserveLogin(long now)
     {
         if (now < nextObservation) return;
         nextObservation = now + 2000;
+        if (!Plugin.ClientState.IsLoggedIn)
+        {
+            CaptureLobbyCharacters();
+            return;
+        }
         var account = LiveAccount();
         var id = Plugin.PlayerState.ContentId;
-        if (account == 0 || id == 0 || (observedCharacter == id && observedAccount == account)) return;
+        if (account == 0 || id == 0) return;
+        if (observedCharacter == id && observedAccount == account && lobbyCharacters.Count == 0) return;
         Directory.CreateDirectory(Folder);
         var name = Plugin.PlayerState.CharacterName;
         var world = Plugin.PlayerState.HomeWorld.Value.Name.ToString();
         if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(world)) return;
         WriteAtomic(MembershipPath(id), new Membership(id,account,name,world));
+        if (lobbyCharacters.TryGetValue(id, out var anchor) && anchor.Name == name && anchor.World == world)
+        {
+            foreach (var (cid, row) in lobbyCharacters)
+            {
+                if (cid == id) continue;
+                var existing = Read<Membership>(MembershipPath(cid));
+                if (existing != null && existing.AccountId != account) continue;
+                WriteAtomic(MembershipPath(cid), new Membership(cid,account,row.Name,row.World));
+            }
+        }
+        lobbyCharacters.Clear();
         observedCharacter = id;
         observedAccount = account;
     }
