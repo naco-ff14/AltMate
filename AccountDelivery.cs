@@ -35,7 +35,47 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     internal string Status { get; private set; } = "待機中";
     internal List<string> Report { get; } = new();
     internal bool Running => step != Step.Idle;
-    internal bool ReceiveEnabled;
+    internal sealed record Receiver(ulong ContentId, ulong PlayerObjectId, string CharacterName, string WorldName, uint TerritoryType, float X, float Y, float Z, DateTime Seen);
+    private long nextAdvert, nextDiscovery;
+    private ulong advertised;
+    private Receiver[] receivers = [];
+    private bool receiveEnabled;
+    internal bool ReceiveEnabled
+    {
+        get => receiveEnabled;
+        set { receiveEnabled = value; if (!value) Withdraw(); }
+    }
+    private static string AdvertPath(ulong id) => Path.Combine(Folder,$"receiver-{id}.json");
+    private void Withdraw()
+    {
+        if (advertised != 0) File.Delete(AdvertPath(advertised));
+        advertised = 0;
+        nextAdvert = 0;
+    }
+    private void Advertise()
+    {
+        var id = Plugin.PlayerState.ContentId;
+        if (advertised != id) Withdraw();
+        if (Environment.TickCount64 < nextAdvert) return;
+        var player = Plugin.ObjectTable.LocalPlayer!;
+        var pos = player.Position;
+        Directory.CreateDirectory(Folder);
+        WriteAtomic(AdvertPath(id),new Receiver(id,player.GameObjectId,player.Name.TextValue,Plugin.PlayerState.CurrentWorld.Value.Name.ToString(),Plugin.ClientState.TerritoryType,pos.X,pos.Y,pos.Z,DateTime.UtcNow));
+        advertised = id;
+        nextAdvert = Environment.TickCount64 + 1000;
+    }
+    internal Receiver[] Receivers()
+    {
+        if (Environment.TickCount64 >= nextDiscovery)
+        {
+            nextDiscovery = Environment.TickCount64 + 1000;
+            receivers = Directory.Exists(Folder) ? Directory.EnumerateFiles(Folder,"receiver-*.json")
+                .Select(Read<Receiver>).OfType<Receiver>()
+                .Where(x=>x.ContentId != Plugin.PlayerState.ContentId && DateTime.UtcNow-x.Seen < TimeSpan.FromSeconds(5))
+                .OrderBy(x=>x.CharacterName).ToArray() : [];
+        }
+        return receivers;
+    }
     internal AccountDelivery(Plugin plugin)
     {
         this.plugin = plugin;
@@ -57,8 +97,9 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             var roster = SubmarineCycle.GetConfirmedCharacters(me, out var error);
             if (error.Length != 0 || roster.Length == 0 || !roster.Any(c => c.Id == me))
                 throw new InvalidOperationException("AutoRetainerの同一アカウント名簿が取得できません。" + error);
-            if (to == 0 || roster.Any(c => c.Id == to) || !plugin.CharacterLink.Peers.Any(x => x.ContentId == to))
-                throw new InvalidOperationException("別アカウントでオンラインのBを選択してください");
+            if (to == 0) throw new InvalidOperationException("A側で「受取キャラB」を選択してください");
+            if (roster.Any(c => c.Id == to)) throw new InvalidOperationException("選択したBはAutoRetainerでAと同じサービスアカウントに登録されています。アカウント番号を確認してください");
+            if (!Receivers().Any(x=>x.ContentId == to)) throw new InvalidOperationException("選択したBの受取待機が確認できません");
             if (Busy("Dropbox.IsBusy") || Busy("AutoRetainer.PluginState.GetMultiModeStatus") || Busy("Lifestream.IsBusy"))
                 throw new InvalidOperationException("Dropbox・AutoRetainerマルチモード・Lifestreamを待機状態にしてください");
             Directory.CreateDirectory(Folder);
@@ -102,7 +143,8 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         {
             localReady = Plugin.ClientState.IsLoggedIn && Plugin.PlayerState.IsLoaded &&
                 Plugin.ObjectTable.LocalPlayer != null && !Plugin.Condition.Any(ConditionFlag.BetweenAreas, ConditionFlag.BetweenAreas51);
-            if (ReceiveEnabled && localReady) UpdateReceipt();
+            if (ReceiveEnabled && localReady) { Advertise(); UpdateReceipt(); }
+            else if (advertised != 0) Withdraw();
             if (!Running) return;
             if (now > deadline) throw new InvalidOperationException(Status + "：時間切れ");
             if (!localReady) return;
@@ -146,7 +188,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     }
     private IPlayerCharacter? TargetB()
     {
-        var peer = plugin.CharacterLink.Peers.FirstOrDefault(x => x.ContentId == recipient);
+        var peer = Receivers().FirstOrDefault(x => x.ContentId == recipient);
         if (peer == null || peer.TerritoryType != Plugin.ClientState.TerritoryType ||
             peer.WorldName != Plugin.PlayerState.CurrentWorld.Value.Name.ToString()) return null;
         return Plugin.ObjectTable.PlayerObjects.OfType<IPlayerCharacter>().FirstOrDefault(x => x.GameObjectId == peer.PlayerObjectId &&
@@ -156,7 +198,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     {
         if (Busy("Lifestream.IsBusy")) return;
         lsOwned = false;
-        var b = plugin.CharacterLink.Peers.FirstOrDefault(x => x.ContentId == recipient);
+        var b = Receivers().FirstOrDefault(x => x.ContentId == recipient);
         if (b == null) { Status = $"{donor.Name} — Bのオンライン情報待ち"; return; }
         if (b.WorldName != Plugin.PlayerState.CurrentWorld.Value.Name.ToString())
         {
@@ -178,7 +220,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         var destination = target?.Position ?? new Vector3(b.X,b.Y,b.Z);
         if (!Walk(destination,2.5f) || target == null) return;
         nonce = Guid.NewGuid().ToString("N");
-        WriteAtomic(RequestPath(recipient),new ReceiptRequest(nonce, donor.Id, recipient, items.ToArray(), DateTime.UtcNow));
+        WriteAtomic(RequestPath(recipient),new ReceiptRequest(nonce, donor.Id, Plugin.ObjectTable.LocalPlayer!.GameObjectId, recipient, items.ToArray(), DateTime.UtcNow));
         Enter(Step.Prepare,"B側の受取準備を確認");
     }
     private void TeleportTo(uint territory)
@@ -191,7 +233,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         }
         throw new InvalidOperationException("目的地に直接テレポできません。到達可能なエーテライトのあるエリアで待ち合わせてください");
     }
-    private sealed record ReceiptRequest(string Nonce, ulong From, ulong To, uint[] Items, DateTime Created);
+    private sealed record ReceiptRequest(string Nonce, ulong From, ulong FromObjectId, ulong To, uint[] Items, DateTime Created);
     private sealed record Receipt(string Nonce, Dictionary<uint,int> Counts, DateTime Seen);
     private static string RequestPath(ulong id) => Path.Combine(Folder,$"delivery-{id}.request");
     private static string ReceiptPath(ulong id) => Path.Combine(Folder,$"delivery-{id}.receipt");
@@ -211,7 +253,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         var id = Plugin.PlayerState.ContentId;
         var req = Read<ReceiptRequest>(RequestPath(id));
         if (req == null || req.To != id || DateTime.UtcNow - req.Created > TimeSpan.FromMinutes(15) ||
-            !plugin.CharacterLink.Peers.Any(x=>x.ContentId == req.From && x.TerritoryType == Plugin.ClientState.TerritoryType)) return;
+            !Plugin.ObjectTable.PlayerObjects.Any(x=>x.GameObjectId == req.FromObjectId && Vector3.Distance(x.Position,Plugin.ObjectTable.LocalPlayer!.Position)<5f)) return;
         if (!BagReady()) return;
         WriteAtomic(ReceiptPath(id),new Receipt(req.Nonce,BagCounts(req.Items.ToHashSet()),DateTime.UtcNow));
     }
@@ -303,6 +345,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     public void Dispose()
     {
         Plugin.Framework.Update -= Update;
+        Withdraw();
         Stop();
     }
 }
