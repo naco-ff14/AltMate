@@ -205,7 +205,7 @@ internal sealed unsafe partial class SubmarineCycle
         nextRetainerDialogueAt = 0;
     }
 
-    private static AtkUnitBase* ReadyAddon(string name)
+    internal static AtkUnitBase* ReadyAddon(string name)
     {
         var addon = (AtkUnitBase*)Plugin.GameGui.GetAddonByName(name).Address;
         return addon != null && addon->IsVisible && addon->IsReady ? addon : null;
@@ -237,7 +237,7 @@ internal sealed unsafe partial class SubmarineCycle
         }
     }
 
-    private static bool SelectRetainerOption(bool dismiss)
+    internal static bool SelectRetainerOption(bool dismiss)
     {
         var addon = (AddonSelectString*)ReadyAddon("SelectString");
         if (addon == null) return false;
@@ -258,7 +258,7 @@ internal sealed unsafe partial class SubmarineCycle
         return false;
     }
 
-    private void AdvanceRetainerDialogue()
+    internal void AdvanceRetainerDialogue()
     {
         var now = Environment.TickCount64;
         if (now < nextRetainerDialogueAt) return;
