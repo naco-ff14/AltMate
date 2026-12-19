@@ -13,6 +13,55 @@ public sealed partial class MainWindow
     private readonly Dictionary<uint,string> deliveryItems = new();
     private (uint Id,string Name)[] deliveryMatches = [];
 
+    private List<uint> tradeHistory = new();
+    private bool historyOpen;
+    private string historyError = "";
+
+    private void SelectTradeItem(uint id, string name)
+    {
+        deliveryItems[id] = name;
+        try
+        {
+            TradeItemHistory.Remember(id);
+            historyError = "";
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Warning(ex, "Could not save trade item history");
+            historyError = "対象品に追加しましたが、共有履歴を保存できませんでした。";
+        }
+    }
+
+    private void DrawTradeHistory()
+    {
+        if (ImGui.BeginCombo("共有履歴", "過去に選んだアイテム（最新30件）"))
+        {
+            if (!historyOpen)
+            {
+                try { tradeHistory = TradeItemHistory.Read(); historyError = ""; }
+                catch (Exception ex)
+                {
+                    Plugin.Log.Warning(ex, "Could not read trade item history");
+                    tradeHistory.Clear();
+                    historyError = "共有履歴を読み込めませんでした。";
+                }
+            }
+            historyOpen = true;
+            if (tradeHistory.Count == 0 && historyError.Length == 0) ImGui.TextUnformatted("履歴はまだありません");
+            var sheet = Plugin.DataManager.GetExcelSheet<Item>();
+            foreach (var id in tradeHistory)
+            {
+                if (!sheet.TryGetRow(id, out var row) || row.IsUntradable) continue;
+                var name = row.Name.ToString();
+                if (ImGui.Selectable($"{name}##history{id}", deliveryItems.ContainsKey(id)))
+                    SelectTradeItem(id, name);
+            }
+            ImGui.EndCombo();
+        }
+        else historyOpen = false;
+        if (historyError.Length != 0) ImGui.TextWrapped(historyError);
+    }
+
     private void DrawAccountDelivery()
     {
         if (!ImGui.CollapsingHeader("アカウント内アイテム受け渡し")) return;
@@ -32,6 +81,7 @@ public sealed partial class MainWindow
                         deliveryTarget=p.ContentId;
                 ImGui.EndCombo();
             }
+            DrawTradeHistory();
             if (ImGui.InputText("アイテム名またはID",ref deliveryQuery,100))
             {
                 var query=deliveryQuery.Trim();
@@ -40,7 +90,7 @@ public sealed partial class MainWindow
                     .Take(15).Select(i=>(i.RowId,i.Name.ToString())).ToArray();
             }
             foreach (var item in deliveryMatches)
-                if (!deliveryItems.ContainsKey(item.Id) && ImGui.SmallButton($"+ {item.Name}##{item.Id}")) deliveryItems[item.Id]=item.Name;
+                if (!deliveryItems.ContainsKey(item.Id) && ImGui.SmallButton($"+ {item.Name}##{item.Id}")) SelectTradeItem(item.Id, item.Name);
             foreach (var item in deliveryItems.ToArray())
                 if (ImGui.SmallButton($"解除：{item.Value}##{item.Key}")) deliveryItems.Remove(item.Key);
             if (ImGui.Button("回収・受け渡し開始")) service.Start(deliveryTarget,deliveryItems.Keys);
