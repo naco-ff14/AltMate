@@ -105,6 +105,8 @@ public sealed partial class MainWindow
         }
         else if (!service.Running)
         {
+            var resume = service.ResumeLabel();
+            if (resume != null && ImGui.Button(resume)) { service.Resume(); return; }
             var peers = service.Receivers();
             if (peers.Length == 0) ImGui.TextWrapped("受取待機中のBが見つかりません。両側を同じ版に更新し、B側で受取確認をオンにしてください。");
             var b = peers.FirstOrDefault(p=>p.ContentId==deliveryTarget);
