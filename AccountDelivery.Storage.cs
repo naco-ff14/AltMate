@@ -41,15 +41,64 @@ internal sealed unsafe partial class AccountDelivery
     }
     private uint pendingKey;
     private int expected;
+    private InventoryType pendingSource;
+    private ushort pendingSlot;
+    private ulong pendingRetainer;
+    private int pendingQuantity;
+    private int expectedSourceTotal;
+    private static int SourceCount(IEnumerable<InventoryType> sources, uint key)
+    {
+        int total = 0;
+        foreach (var type in sources)
+        {
+            var storage = Container(type);
+            for (int i=0;i<storage->Size;i++)
+            {
+                var slot = storage->GetInventorySlot(i);
+                if (slot != null && Key(slot)==key) total += (int)slot->Quantity;
+            }
+        }
+        return total;
+    }
+    private long pendingUntil, matchingSince;
+    private Dictionary<uint,int>? confirmedBags;
+    private void VerifyCollectedBags(string stage)
+    {
+        if (confirmedBags == null) return;
+        var live = BagCounts(items);
+        if (!live.OrderBy(p=>p.Key).SequenceEqual(confirmedBags.OrderBy(p=>p.Key)))
+        {
+            AuditInventory("回収後の数量不一致",stage);
+            throw new InvalidOperationException(stage + "で回収済み所持数が変わりました。移動と取引を停止します");
+        }
+    }
     private bool Transfer(IEnumerable<InventoryType> sources)
     {
         if (!BagReady()) return false;
         var counts = BagCounts(items);
         if (pendingKey != 0)
         {
-            if (counts.GetValueOrDefault(pendingKey) != expected) return false;
+            if (!Loaded(pendingSource) || pendingRetainer != 0 && pendingRetainer != selected)
+                throw new InvalidOperationException("回収確認中に保管先が変わりました");
+            var oldSlot = Container(pendingSource)->GetInventorySlot(pendingSlot);
+            var remaining = oldSlot != null && Key(oldSlot)==pendingKey ? (int)oldSlot->Quantity : 0;
+            var now = Environment.TickCount64;
+            if (now > pendingUntil)
+                throw new InvalidOperationException($"取り出しを確認できません（元スロット残り{remaining}・所持{counts.GetValueOrDefault(pendingKey)}/{expected}）");
+            if (remaining != 0 || SourceCount(sources,pendingKey) != expectedSourceTotal ||
+                counts.GetValueOrDefault(pendingKey) != expected)
+            {
+                matchingSince = 0;
+                return false;
+            }
+            if (matchingSince == 0) matchingSince = now;
+            if (now-matchingSince < 1500) return false;
+            AuditInventory("取り出し両側照合", $"{pendingSource}[{pendingSlot}] key={pendingKey} 移動数={pendingQuantity} 元残数={remaining}");
+            confirmedBags![pendingKey] = expected;
             pendingKey = 0;
         }
+        confirmedBags ??= new(counts);
+        VerifyCollectedBags("次の回収前");
         foreach (var type in sources)
         {
             var source = Container(type);
@@ -70,7 +119,26 @@ internal sealed unsafe partial class AccountDelivery
                             (other->ItemId != 0 && (Key(other)!=Key(slot) || other->Quantity + slot->Quantity > stackSize))) continue;
                         pendingKey = Key(slot);
                         expected = counts.GetValueOrDefault(pendingKey) + (int)slot->Quantity;
-                        InventoryManager.Instance()->MoveItemSlot(type,i,dest,j);
+                        pendingSource = type;
+                        pendingSlot = i;
+                        pendingQuantity = (int)slot->Quantity;
+                        expectedSourceTotal = SourceCount(sources,pendingKey) - pendingQuantity;
+                        pendingUntil = Environment.TickCount64 + 15000;
+                        matchingSince = 0;
+                        pendingRetainer = Array.IndexOf(retainers,type)>=0 ? selected : 0;
+                        AuditInventory("取り出し前",$"{type}[{i}] key={pendingKey} 数量={pendingQuantity} retainer={pendingRetainer}");
+                        if (pendingRetainer != 0)
+                        {
+                            var agent = (AgentRetainer*)AgentModule.Instance()->GetAgentByInternalId(AgentId.Retainer);
+                            var manager = RetainerManager.Instance();
+                            var active = manager == null ? null : manager->GetActiveRetainer();
+                            if (agent == null || !agent->IsAgentActive() || active == null || active->RetainerId != selected)
+                                throw new InvalidOperationException("取り出し元のリテイナーを確認できません");
+                            // AgentRetainer's context command for retrieving the entire stack.
+                            const ulong retrieveFromRetainer = 0;
+                            agent->InventoryContextEvent.HandleCallback(i,type,0,retrieveFromRetainer);
+                        }
+                        else InventoryManager.Instance()->MoveItemSlot(type,i,dest,j);
                         return false;
                     }
                 }
