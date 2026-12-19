@@ -76,6 +76,29 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         }
         return receivers;
     }
+    private sealed record Membership(ulong CharacterId, ulong AccountId);
+    private static string MembershipPath(ulong id) => Path.Combine(Folder,$"delivery-account-{id}.json");
+    private ulong observedCharacter, observedAccount, senderAccount;
+    private long nextObservation;
+    private static ulong LiveAccount()
+    {
+        var player = Plugin.ObjectTable.LocalPlayer;
+        if (!Plugin.ClientState.IsLoggedIn || player == null || player.Address == 0) return 0;
+        var native = (FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)player.Address;
+        return native->ContentId == Plugin.PlayerState.ContentId ? native->AccountId : 0;
+    }
+    private void ObserveLogin(long now)
+    {
+        if (now < nextObservation) return;
+        nextObservation = now + 2000;
+        var account = LiveAccount();
+        var id = Plugin.PlayerState.ContentId;
+        if (account == 0 || id == 0 || (observedCharacter == id && observedAccount == account)) return;
+        Directory.CreateDirectory(Folder);
+        WriteAtomic(MembershipPath(id), new Membership(id,account));
+        observedCharacter = id;
+        observedAccount = account;
+    }
     internal AccountDelivery(Plugin plugin)
     {
         this.plugin = plugin;
@@ -98,7 +121,24 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             if (error.Length != 0 || roster.Length == 0 || !roster.Any(c => c.Id == me))
                 throw new InvalidOperationException("AutoRetainerの同一アカウント名簿が取得できません。" + error);
             if (to == 0) throw new InvalidOperationException("A側で「受取キャラB」を選択してください");
-            if (roster.Any(c => c.Id == to)) throw new InvalidOperationException("選択したBはAutoRetainerでAと同じサービスアカウントに登録されています。アカウント番号を確認してください");
+            senderAccount = LiveAccount();
+            if (senderAccount == 0) throw new InvalidOperationException("Aのゲーム内アカウント情報の読み込み待ちです");
+            if (to == me) throw new InvalidOperationException("送り元自身を受取先に指定できません");
+            var receiverMembership = Read<Membership>(MembershipPath(to));
+            if (receiverMembership?.CharacterId != to || receiverMembership.AccountId == 0)
+                throw new InvalidOperationException("B側も更新して受取確認をオンにしてください");
+            if (receiverMembership.AccountId == senderAccount)
+                throw new InvalidOperationException("同じゲームアカウントのキャラは同時に受け渡しできません");
+            var skipped = 0;
+            roster = roster.Where(c =>
+            {
+                if (c.Id == me) return true;
+                if (c.Id == to) return false;
+                var member = Read<Membership>(MembershipPath(c.Id));
+                if (member?.CharacterId == c.Id) return member.AccountId == senderAccount;
+                skipped++;
+                return false;
+            }).ToArray();
             if (!Receivers().Any(x=>x.ContentId == to)) throw new InvalidOperationException("選択したBの受取待機が確認できません");
             if (Busy("Dropbox.IsBusy") || Busy("AutoRetainer.PluginState.GetMultiModeStatus") || Busy("Lifestream.IsBusy"))
                 throw new InvalidOperationException("Dropbox・AutoRetainerマルチモード・Lifestreamを待機状態にしてください");
@@ -107,6 +147,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             recipientLease = Lease($"trade-recipient-{to}.lock");
             recipient = to;
             Report.Clear();
+            if (skipped > 0) Report.Add($"所属未確認の登録キャラ {skipped} 人を除外。対象にするには更新後に各キャラで一度ログインしてください。");
             donors.Clear();
             foreach (var c in roster) donors.Enqueue(c);
             BeginDonor();
@@ -137,6 +178,9 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     private void Update(IFramework framework)
     {
         var now = Environment.TickCount64;
+        try { ObserveLogin(now); }
+        catch (IOException) { /* Retry on the next observation. */ }
+        catch (UnauthorizedAccessException) { /* Storage may be temporarily unavailable. */ }
         if ((!ReceiveEnabled && !Running) || now < next) return;
         next = now + (queueScan != null ? 100 : 500);
         try
@@ -152,7 +196,13 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
                 throw new InvalidOperationException("戦闘中・戦闘不能・コンテンツ中のため停止");
             if (step == Step.Login)
             {
-                if (Plugin.PlayerState.ContentId == donor.Id) Enter(Step.Saddle,"チョコボかばんから回収");
+                if (Plugin.PlayerState.ContentId == donor.Id)
+                {
+                    var actual = LiveAccount();
+                    if (actual == 0) return;
+                    if (actual != senderAccount) throw new InvalidOperationException("送り元の所属が変わったため回収を停止しました");
+                    Enter(Step.Saddle,"チョコボかばんから回収");
+                }
                 else if (!requested && !Busy("AutoRetainer.PluginState.IsBusy"))
                 {
                     if (!Plugin.CommandManager.ProcessCommand($"/autoretainer relog {donor.Name}")) throw new InvalidOperationException("キャラ切替失敗");
