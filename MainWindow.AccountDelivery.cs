@@ -17,11 +17,13 @@ public sealed partial class MainWindow
     {
         if (!ImGui.CollapsingHeader("アカウント内アイテム受け渡し")) return;
         var service = plugin.AccountDelivery;
-        ImGui.Checkbox("Bとして受け取りを確認する",ref service.ReceiveEnabled);
+        var receive = service.ReceiveEnabled;
+        if (ImGui.Checkbox("Bとして受け取りを確認する",ref receive)) service.ReceiveEnabled = receive;
         ImGui.TextWrapped("B側でDropboxの自動受取を設定し、受け取り確認を有効にしてください。送り元はAutoRetainerに登録済みの同一サービスアカウントのキャラです。");
         if (!service.Running)
         {
-            var peers = plugin.CharacterLink.Peers;
+            var peers = service.Receivers();
+            if (peers.Length == 0) ImGui.TextWrapped("受取待機中のBが見つかりません。両側を同じ版に更新し、B側で受取確認をオンにしてください。");
             var b = peers.FirstOrDefault(p=>p.ContentId==deliveryTarget);
             if (ImGui.BeginCombo("受取キャラB",b?.CharacterName ?? "選択"))
             {
