@@ -118,7 +118,7 @@ internal sealed unsafe partial class AccountDelivery
         lsOwned = false;
         if (Plugin.PlayerState.CurrentWorld.RowId != Plugin.PlayerState.HomeWorld.RowId)
         {
-            if (!requested) { requested = Plugin.PluginInterface.GetIpcSubscriber<string,bool>("Lifestream.ChangeWorld").InvokeFunc(Plugin.PlayerState.HomeWorld.Value.Name.ToString()); lsOwned=requested; }
+            if (!requested) { ChangeDeliveryWorld(Plugin.PlayerState.HomeWorld.Value.Name.ToString()); requested=true; lsOwned=true; }
             return;
         }
         var label = Plugin.DataManager.GetExcelSheet<EObjName>().GetRow(2000401).Singular.ToString();
@@ -126,7 +126,7 @@ internal sealed unsafe partial class AccountDelivery
         var bell = Plugin.ObjectTable.Where(x=>x.IsTargetable && (x.ObjectKind is ObjectKind.EventObj or ObjectKind.HousingEventObject) && (x.BaseId==2000401 || x.Name.TextValue==label)).OrderBy(x=>Vector3.DistanceSquared(position,x.Position)).FirstOrDefault();
         if (bell == null)
         {
-            if (travelZone == 0) { TeleportTo(129); travelZone=129; }
+            if (Plugin.ClientState.TerritoryType != 129) TeleportTo(129);
             return;
         }
         if (!Walk(bell.Position,3f)) return;
@@ -136,7 +136,7 @@ internal sealed unsafe partial class AccountDelivery
             suppressedByUs=true;
         }
         TargetSystem.Instance()->InteractWithObject((NativeObject*)bell.Address,false);
-        travelZone=0;
+        teleportTerritory=0;
         Enter(Step.Retainers,"リテイナーから回収");
     }
     private void CollectRetainers()
@@ -173,6 +173,7 @@ internal sealed unsafe partial class AccountDelivery
             var active=manager->GetActiveRetainer();
             if (selected==0 || active==null || active->RetainerId!=selected || !retainers.All(Loaded)) return;
             if (!Transfer(retainers)) return;
+            AuditInventory("リテイナー回収直後", active->NameString);
             plugin.ItemInventoryScanner.RefreshDeliveryInventory(true);
             visited.Add(selected);
             closing=true;
