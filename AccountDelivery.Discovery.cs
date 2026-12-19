@@ -28,9 +28,31 @@ internal sealed unsafe partial class AccountDelivery
         var id = Plugin.PlayerState.ContentId;
         var account = LiveAccount();
         if (id == 0 || account == 0) return [];
-        var stock = ids.SelectMany(SavedStock).Where(r=>r.Quantity > 0).ToArray();
-        if (stock.Length == 0) return [];
-        return DeliveryRoster(id,to,account).Where(c=>stock.Any(row=>BelongsTo(row,c)))
+        var selected = ids.ToHashSet();
+        if (selected.Count == 0) return [];
+        // Only the current player has readable live bags. Partial loads can prove
+        // presence, but cannot prove absence in a page that hasn't loaded yet.
+        bool found = false, complete = true;
+        foreach (var type in bags)
+        {
+            if (type == FFXIVClientStructs.FFXIV.Client.Game.InventoryType.Crystals &&
+                !selected.Any(i=>i is >= 2 and <= 19)) continue;
+            if (FFXIVClientStructs.FFXIV.Client.Game.InventoryManager.Instance() == null || !Loaded(type))
+            {
+                complete = false;
+                continue;
+            }
+            var container = Container(type);
+            for (int i=0; i<container->Size && !found; i++)
+            {
+                var slot = container->GetInventorySlot(i);
+                found = slot != null && slot->Quantity > 0 && selected.Contains(slot->ItemId);
+            }
+        }
+        var stock = selected.SelectMany(SavedStock).Where(r=>r.Quantity > 0).ToArray();
+        return DeliveryRoster(id,to,account).Where(c=>c.Id != to &&
+            ((c.Id == id && found) || stock.Any(row=>BelongsTo(row,c) &&
+                (c.Id != id || row.StorageKind != ItemStorageKind.Inventory || !complete))))
             .OrderByDescending(c=>c.Id==id).ThenBy(c=>c.Name).ToArray();
     }
     internal void Preview(ulong to, IEnumerable<uint> ids)
