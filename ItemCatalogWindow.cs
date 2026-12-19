@@ -37,6 +37,9 @@ internal sealed class ItemCatalogWindow : Window
         observedInventoryRevision = -1;
     }
 
+    public override void PreDraw() => MainWindow.PushUnifiedTheme();
+    public override void PostDraw() => MainWindow.PopUnifiedTheme();
+
     public override void Draw()
     {
         var revision = plugin.ItemInventory.Revision;
@@ -100,7 +103,7 @@ internal sealed class ItemCatalogWindow : Window
             ImGui.TableNextColumn();
             ImGui.TextWrapped(ItemLocationFormatter.FormatOwners(item.Locations));
             ImGui.TableNextColumn();
-            ImGui.TextWrapped(ItemLocationFormatter.FormatGrouped(item.Locations));
+            ItemLocationDisplay.Draw(item.Locations);
             ImGui.TableNextColumn();
             var newest = item.Locations.Max(x => x.ScannedAtUtc);
             var label = newest.ToLocalTime().ToString("yyyy/MM/dd HH:mm");

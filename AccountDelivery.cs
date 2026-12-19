@@ -14,7 +14,7 @@ namespace AltMate;
 
 internal sealed unsafe partial class AccountDelivery : IDisposable
 {
-    private enum Step { Idle, Login, Saddle, Bell, Retainers, Travel, Prepare, Trading }
+    private enum Step { Idle, Login, Saddle, Bell, Retainers, Travel, Prepare, Trading, ReturnHome, FinishCollection }
     private readonly Plugin plugin;
     private readonly record struct Sender(ulong Id, string Name);
     private readonly Queue<Sender> donors = new();
@@ -26,7 +26,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     private readonly HashSet<ulong> lobbyVerifiedDonors = new();
     private bool connectNextSender;
     private long next, deadline;
-    private bool requested, dropOwned, lsOwned, suppressedByUs;
+    private bool requested, dropOwned, lsOwned;
     private FileStream? accountLease, recipientLease;
     private readonly HashSet<ulong> visited = new();
     private ulong selected;
@@ -42,12 +42,6 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     private long nextAdvert, nextDiscovery;
     private ulong advertised;
     private Receiver[] receivers = [];
-    private bool receiveEnabled;
-    internal bool ReceiveEnabled
-    {
-        get => receiveEnabled;
-        set { receiveEnabled = value; if (!value) Withdraw(); }
-    }
     private static string AdvertPath(ulong id) => Path.Combine(Folder,$"receiver-{id}.json");
     private void Withdraw()
     {
@@ -148,17 +142,6 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         Plugin.Framework.Update += Update;
     }
     private static bool Busy(string ipc) => Plugin.PluginInterface.GetIpcSubscriber<bool>(ipc).InvokeFunc();
-    private static bool AutoRetainerLoaded => Plugin.PluginInterface.InstalledPlugins.Any(
-        p => p.InternalName == "AutoRetainer" && p.IsLoaded);
-
-    private static bool AutoRetainerState(string method)
-    {
-        var ipc = Plugin.PluginInterface.GetIpcSubscriber<bool>("AutoRetainer.PluginState." + method);
-        if (ipc.HasFunction) return ipc.InvokeFunc();
-        if (!AutoRetainerLoaded) return false;
-        throw new InvalidOperationException($"AutoRetainerは有効ですが、状態確認（{method}）を利用できません。AutoRetainerの読み込み完了後に再開するか、現在のキャラだけで操作する場合はAutoRetainerを無効にしてください。");
-    }
-
     private static void Action(string ipc) => Plugin.PluginInterface.GetIpcSubscriber<object>(ipc).InvokeAction();
     private static FileStream Lease(string name) => new(Path.Combine(Folder,name), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 
@@ -217,11 +200,13 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         return separator > 0 && character.Name == $"{row.OwnerName[..separator]}@{row.WorldName}";
     }
 
-    internal void Start(ulong to, IEnumerable<uint> selectedItems)
+    internal void Start(ulong to, IEnumerable<uint> selectedItems, Dictionary<uint,int>? targets = null, IReadOnlySet<ulong>? workers = null, IReadOnlyDictionary<uint,int>? keepInCurrentBags = null)
     {
         if (Running) return;
         try
         {
+            deliveryTargets = targets == null ? null : new(targets);
+            deliveryBudget = targets == null ? null : new(targets);
             items = selectedItems.ToHashSet();
             if (items.Count == 0 || items.Any(id => !Plugin.DataManager.GetExcelSheet<Item>().TryGetRow(id, out var row) || row.IsUntradable))
                 throw new InvalidOperationException("受け渡し可能なアイテムを選択してください");
@@ -232,21 +217,29 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             if (to == me) throw new InvalidOperationException("送り元自身を受取先に指定できません");
             var receiverMembership = Read<Membership>(MembershipPath(to));
             if (receiverMembership?.CharacterId != to || receiverMembership.AccountId == 0)
-                throw new InvalidOperationException("B側も更新して受取確認をオンにしてください");
+                throw new InvalidOperationException("B側でAltMateを読み込み、ログイン情報の登録を待ってください");
             if (receiverMembership.AccountId == senderAccount)
                 throw new InvalidOperationException("同じゲームアカウントのキャラは同時に受け渡しできません");
-            var roster = PlannedSenders(to,items);
+            if (keepInCurrentBags != null && (me == 0 || targets == null))
+                throw new InvalidOperationException("素材を送るキャラでログインしてください");
+            var roster = keepInCurrentBags == null ? PlannedSenders(to,items) : new[]{new Sender(me, $"{Plugin.PlayerState.CharacterName}@{Plugin.PlayerState.HomeWorld.Value.Name}")};
             if (roster.Length == 0) throw new InvalidOperationException("対象品の保存済み在庫がある送り元は0キャラです");
-            if (!roster.Select(c=>c.Id).SequenceEqual(preview.Select(c=>c.Id)))
+            if (keepInCurrentBags == null && !roster.Select(c=>c.Id).SequenceEqual(preview.Select(c=>c.Id)))
                 throw new InvalidOperationException("在庫または所属情報が変わりました。対象一覧を更新してください");
-            if (!Receivers().Any(x=>x.ContentId == to)) throw new InvalidOperationException("選択したBの受取待機が確認できません");
-            if (Busy("Dropbox.IsBusy") || AutoRetainerState("GetMultiModeStatus") || Busy("Lifestream.IsBusy"))
-                throw new InvalidOperationException("Dropbox・AutoRetainerマルチモード・Lifestreamを待機状態にしてください");
+            if (workers != null)
+            {
+                roster = roster.Where(c => !workers.Contains(c.Id)).ToArray();
+                if (roster.Length == 0) throw new InvalidOperationException("製作担当以外に配布できる送り元がいません");
+            }
+            if (!Receivers().Any(x=>x.ContentId == to)) throw new InvalidOperationException("受取キャラのオンライン状態を確認できません");
+            if (Busy("Dropbox.IsBusy") || Busy("Lifestream.IsBusy"))
+                throw new InvalidOperationException("Dropbox・Lifestreamを待機状態にしてください");
             Directory.CreateDirectory(Folder);
             accountLease = Lease($"automation-account-{senderAccount}.lock");
             recipientLease = Lease($"trade-recipient-{to}.lock");
             recipient = to;
             deliveryOrigin = me;
+            senderReserve = keepInCurrentBags == null ? null : new(keepInCurrentBags);
             Report.Clear();
             Report.Add($"送り元 {roster.Length} 人：{string.Join("、", roster.Select(c => c.Name))}");
             donors.Clear();
@@ -258,6 +251,12 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     private void Enter(Step value, string message, int seconds = 150)
     {
         mismatchSince = 0;
+        if (value == Step.Bell)
+        {
+            bellRouteStarted = false;
+            bellTeleportAccepted = false;
+            teleportTerritory = 0;
+        }
         step = value;
         requested = false;
         deadline = Environment.TickCount64 + seconds * 1000L;
@@ -266,14 +265,22 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     private void BeginDonor()
     {
         ClearResumeFile();
-        if (donors.Count == 0) { AuditInventory("全対象キャラの処理完了"); step = Step.Idle; Stop("全対象キャラの処理完了"); return; }
+        if (donors.Count == 0) { if (deliveryBudget != null) foreach (var (id,q) in deliveryBudget.Where(p=>p.Value>0)) Report.Add($"{Plugin.DataManager.GetExcelSheet<Item>().GetRow(id).Name}：未配布 {q}"); AuditInventory("全対象キャラの処理完了"); step = Step.Idle; Stop("全対象キャラの処理完了"); return; }
         auditWorld = null;
         teleportTerritory = 0;
+        resumeInLimsa = false;
         donor = donors.Dequeue();
+        collectionStoresKnown = false;
         activeResumeFile = ResumePath(donor.Id);
         connectNextSender = false;
+        keptOnSender = new();
+        expectedBatchRemainder = null;
         pendingKey = 0;
         confirmedBags = null;
+        saddleBefore = saddleSample = null;
+        verifyingSaddle = sawSaddleClosed = false;
+        saddleRetry = 0;
+        failedWithdrawals.Clear();
         visited.Clear();
         selected = 0;
         closing = false;
@@ -297,13 +304,13 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         try { ObserveLogin(now); }
         catch (IOException) { /* Retry on the next observation. */ }
         catch (UnauthorizedAccessException) { /* Storage may be temporarily unavailable. */ }
-        if ((!ReceiveEnabled && !Running) || now < next) return;
-        next = now + (queueScan != null ? 100 : 500);
+        if (now < next) return;
+        next = now + 500;
         try
         {
             localReady = Plugin.ClientState.IsLoggedIn && Plugin.PlayerState.IsLoaded &&
                 Plugin.ObjectTable.LocalPlayer != null && !Plugin.Condition.Any(ConditionFlag.BetweenAreas, ConditionFlag.BetweenAreas51);
-            if (ReceiveEnabled && localReady) { Advertise(); UpdateReceipt(); }
+            if (!Running && localReady && Plugin.PlayerState.ContentId != 0) { Advertise(); UpdateReceipt(); }
             else if (advertised != 0) Withdraw();
             if (!Running) return;
             if (localReady && auditWorld != null && Plugin.PlayerState.ContentId == donor.Id &&
@@ -335,41 +342,85 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
                     var actual = LiveAccount();
                     if (actual == 0) return;
                     if (actual != senderAccount && (donor.Id == deliveryOrigin || !lobbyVerifiedDonors.Contains(donor.Id))) throw new InvalidOperationException("送り元の所属が変わったため回収を停止しました");
-                    Enter(Step.Saddle,"チョコボかばんから回収");
-                }
-                else if (!AutoRetainerLoaded)
-                {
-                    if (!requested && !Busy("Lifestream.IsBusy"))
+                    if (senderReserve != null)
                     {
-                        var logout = Plugin.PluginInterface.GetIpcSubscriber<int>("Lifestream.Logout");
-                        if (logout.HasFunction && Plugin.PluginInterface.GetIpcSubscriber<string,string,bool>("Lifestream.ConnectAndLogin").HasFunction)
-                        {
-                            logout.InvokeFunc();
-                            requested = connectNextSender = lsOwned = true;
-                            Status = $"{donor.Name} — Lifestreamでキャラ切替中";
-                        }
-                        else Status = $"{donor.Name} — 手動ログイン待ち";
+                        if (!BagReady()) return;
+                        if (!IsClose(TargetB())) throw new InvalidOperationException("受取担当をトレード範囲に集めてください");
+                        manifest = BagCounts(items);
+                        BeginReceiptCheck();
+                        return;
                     }
+                    Enter(Step.ReturnHome,"回収前にホームワールドを確認",360);
                 }
-                else if (!requested && !AutoRetainerState("IsBusy"))
+                else if (!requested && !Busy("Lifestream.IsBusy"))
                 {
-                    if (!Plugin.CommandManager.ProcessCommand($"/autoretainer relog {donor.Name}")) throw new InvalidOperationException("キャラ切替失敗");
-                    requested = true;
+                    var logout = Plugin.PluginInterface.GetIpcSubscriber<int>("Lifestream.Logout");
+                    if (logout.HasFunction && Plugin.PluginInterface.GetIpcSubscriber<string,string,bool>("Lifestream.ConnectAndLogin").HasFunction)
+                    {
+                        logout.InvokeFunc();
+                        requested = connectNextSender = lsOwned = true;
+                        Status = $"{donor.Name} — Lifestreamでキャラ切替中";
+                    }
+                    else Status = $"{donor.Name} — 手動ログイン待ち";
                 }
                 return;
             }
             if (Plugin.PlayerState.ContentId != donor.Id) throw new InvalidOperationException("処理中にキャラが変わりました");
             switch (step)
             {
+                case Step.ReturnHome: ReturnHomeForCollection(); break;
                 case Step.Saddle: CollectSaddle(); break;
                 case Step.Bell: ApproachBell(); break;
                 case Step.Retainers: CollectRetainers(); break;
+                case Step.FinishCollection: Collected(); break;
                 case Step.Travel: if (trialWorld != null) VerifyTrialTravel(); else ApproachRecipient(); break;
                 case Step.Prepare: PrepareTrade(); break;
                 case Step.Trading: VerifyTrade(); break;
             }
         }
-        catch (Exception ex) { Stop(ex.Message); }
+        catch (Exception ex)
+        {
+            Plugin.Log.Warning(ex,"Delivery failed during {Phase} ({Operation})",step,tradeOperation);
+            var cause = ex.GetBaseException();
+            Stop($"{(step == Step.Prepare ? tradeOperation : step.ToString())}：{cause.GetType().Name}：{cause.Message}");
+        }
+    }
+
+    internal bool ProcurementCollection { get; private set; }
+    internal string ProcurementResult { get; private set; } = "";
+    private int procurementStartCount;
+
+    internal void CollectProcurement(IEnumerable<uint> materials)
+    {
+        if (Running || discoveryActive) return;
+        try
+        {
+            var account = LiveAccount();
+            if (account == 0 || !BagReady() || Plugin.PlayerState.CurrentWorld.RowId != Plugin.PlayerState.HomeWorld.RowId ||
+                Plugin.Condition.Any(ConditionFlag.OccupiedSummoningBell, ConditionFlag.InCombat, ConditionFlag.BoundByDuty))
+                throw new InvalidOperationException("ホームワールドで呼び鈴を閉じ、所持品が読み込まれてから開始してください");
+            items = materials.ToHashSet();
+            if (items.Count == 0) return;
+            Directory.CreateDirectory(Folder);
+            accountLease = Lease($"automation-account-{account}.lock");
+            ProcurementCollection = true;
+            ProcurementResult = "";
+            donor = new Sender(Plugin.PlayerState.ContentId, $"{Plugin.PlayerState.CharacterName}@{Plugin.PlayerState.HomeWorld.Value.Name}");
+            recipient = 0;
+            donors.Clear();
+            visited.Clear();
+            failedWithdrawals.Clear();
+            pendingKey = 0;
+            selected = 0;
+            closing = false;
+            deliveryTargets = deliveryBudget = null;
+            auditWorld = null;
+            confirmedBags = BagCounts(items);
+            procurementStartCount = confirmedBags.Values.Sum();
+            Report.Clear();
+            Enter(Step.Bell, "近くの呼び鈴から調達素材を回収", 360);
+        }
+        catch (Exception ex) { Stop(ex.Message); ProcurementResult = ex.Message; }
     }
 
     private void Collected()
@@ -377,7 +428,14 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         if (Plugin.Condition[ConditionFlag.OccupiedSummoningBell] || !BagReady()) return;
         VerifyCollectedBags("呼び鈴を閉じた後");
         AuditInventory("呼び鈴終了後の照合完了");
-        RestoreRetainer();
+        if (ProcurementCollection)
+        {
+            var gained = BagCounts(items).Values.Sum() - procurementStartCount;
+            plugin.ItemInventoryScanner.RefreshDeliveryInventory(false);
+            Stop($"調達素材を {gained:N0} 個取り出しました。" +
+                (failedWithdrawals.Count > 0 ? "一部のスタックは取り出しを確認できませんでした。" : ""));
+            return;
+        }
         if (trialWorld != null)
         {
             if (trialKey == 0) { Stop("テスト対象品はリテイナーにありませんでした"); return; }
@@ -406,10 +464,25 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         if (Busy("Lifestream.IsBusy")) return;
         if (!BagReady()) return;
         VerifyCollectedBags("Bへの移動前後");
+        if (manifest.Count == 0)
+        {
+            Report.Add(donor.Name + "：渡せる対象品がないため次のキャラへ");
+            BeginDonor();
+            return;
+        }
         lsOwned = false;
         var b = Receivers().FirstOrDefault(x => x.ContentId == recipient);
         if (b == null) { Status = $"{donor.Name} — Bのオンライン情報待ち"; return; }
-        if (b.WorldName != Plugin.PlayerState.CurrentWorld.Value.Name.ToString())
+        if (LocalMaterialDelivery)
+        {
+            var nearby = TargetB();
+            if (nearby == null)
+            {
+                Status = $"{donor.Name} — 受取担当の {b.CharacterName} が近くに来るのを待っています";
+                return;
+            }
+        }
+        else if (b.WorldName != Plugin.PlayerState.CurrentWorld.Value.Name.ToString())
         {
             if (travelWorld == b.WorldName) return;
             ChangeDeliveryWorld(b.WorldName);
@@ -417,7 +490,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             lsOwned = true;
             return;
         }
-        if (b.TerritoryType != Plugin.ClientState.TerritoryType)
+        if (!LocalMaterialDelivery && b.TerritoryType != Plugin.ClientState.TerritoryType)
         {
             TeleportTo(b.TerritoryType);
             return;
@@ -425,11 +498,16 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         var target = TargetB();
         var destination = target?.Position ?? new Vector3(b.X,b.Y,b.Z);
         if (!Walk(destination,2.5f) || target == null) return;
+        BeginReceiptCheck();
+    }
+
+    private void BeginReceiptCheck()
+    {
         nonce = Guid.NewGuid().ToString("N");
         WriteAtomic(RequestPath(recipient),new ReceiptRequest(nonce, donor.Id, Plugin.ObjectTable.LocalPlayer!.GameObjectId, recipient, items.ToArray(), DateTime.UtcNow));
         Enter(Step.Prepare,"B側の受取準備を確認");
     }
-    private void TeleportTo(uint territory)
+    private bool TeleportTo(uint territory)
     {
         var now = Environment.TickCount64;
         if (teleportTerritory != territory)
@@ -438,7 +516,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             teleportStarted = now;
             nextTeleport = 0;
         }
-        if (now < nextTeleport) return;
+        if (now < nextTeleport) return false;
         nextTeleport = now + 2500;
         var list = Plugin.DeliveryAetherytes;
         var destination = list.FirstOrDefault(a => a.TerritoryId == territory && a.AetheryteData.Value.IsAetheryte);
@@ -447,12 +525,14 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             $"テレポ受付・到着待ち（エーテライト{destination.AetheryteId}）";
         Status = $"{donor.Name} — {name}：{detail}";
         if (now - teleportStarted > 45000) throw new InvalidOperationException(Status + "：時間切れ");
-        if (destination == null || Plugin.Condition[ConditionFlag.Casting]) return;
+        if (destination == null || Plugin.Condition[ConditionFlag.Casting]) return false;
         if (Plugin.PluginInterface.GetIpcSubscriber<uint,byte,bool>("Lifestream.Teleport").InvokeFunc(destination.AetheryteId,destination.SubIndex))
         {
             lsOwned = true;
             nextTeleport = now + 15000;
+            return true;
         }
+        return false;
     }
     private sealed record ReceiptRequest(string Nonce, ulong From, ulong FromObjectId, ulong To, uint[] Items, DateTime Created);
     private sealed record Receipt(string Nonce, Dictionary<uint,int> Counts, DateTime Seen);
@@ -485,12 +565,15 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     }
     private bool IsClose(IPlayerCharacter? b) => b != null && Vector3.Distance(b.Position,Plugin.ObjectTable.LocalPlayer!.Position) < 4f;
     private long mismatchSince;
+    private string tradeOperation = "";
     private void PrepareTrade()
     {
+        tradeOperation = "Bの確認";
         var b = TargetB();
         if (!IsClose(b)) throw new InvalidOperationException("Bがトレード範囲外です");
         var receipt = CurrentReceipt();
         if (receipt == null) return;
+        tradeOperation = "Dropbox.IsBusy";
         if (Busy("Dropbox.IsBusy")) throw new InvalidOperationException("Dropboxは使用中です");
         if (!BagReady()) { Status = $"{donor.Name} — B到着、所持品の読み込み待ち"; return; }
         var live = BagCounts(items);
@@ -504,22 +587,60 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             }
             Status = $"{donor.Name} — B到着、回収時の数量と再照合中";
             if (now - mismatchSince < 10000) return;
-            var differences = manifest.Keys.Union(live.Keys)
-                .Where(k=>manifest.GetValueOrDefault(k)!=live.GetValueOrDefault(k))
-                .Select(k=>$"{Plugin.DataManager.GetExcelSheet<Item>().GetRow(k % Hq).Name}{(k >= Hq ? " HQ" : "")} {manifest.GetValueOrDefault(k)}→{live.GetValueOrDefault(k)}");
-            throw new InvalidOperationException("B到着時に所持数不一致（回収時→現在）：" + string.Join("、",differences));
+            VerifyCollectedBags("B到着時");
+            manifest = new(live);
+            if (manifest.Count == 0)
+            {
+                Report.Add(donor.Name + "：渡せる対象品がないため次のキャラへ");
+                BeginDonor();
+                return;
+            }
         }
         mismatchSince = 0;
-        if (!CheckEmptyQueue()) return;
+        tradeOperation = "Bのフォーカス";
         baseline = receipt.Counts;
+        if (deliveryTargets != null && deliveryBudget != null)
+        {
+            var shipment = new Dictionary<uint,int>();
+            foreach (var (id,target) in deliveryTargets)
+            {
+                var need = Math.Min(deliveryBudget.GetValueOrDefault(id), Math.Max(0,target -
+                    baseline.GetValueOrDefault(id) - baseline.GetValueOrDefault(id + Hq)));
+                deliveryBudget[id] = need;
+                if (senderReserve != null)
+                {
+                    var held = live.GetValueOrDefault(id) + live.GetValueOrDefault(id + Hq);
+                    need = Math.Min(need, Math.Max(0, held - senderReserve.GetValueOrDefault(id)));
+                }
+                foreach (var key in new[]{id,id + Hq})
+                {
+                    var take = Math.Min(need,live.GetValueOrDefault(key));
+                    if (take > 0) shipment[key] = take;
+                    need -= take;
+                }
+            }
+            keptOnSender = live.ToDictionary(p => p.Key,p => p.Value - shipment.GetValueOrDefault(p.Key));
+            manifest = shipment;
+            if (shipment.Count == 0)
+            {
+                if (deliveryBudget.Values.All(q=>q==0)) donors.Clear();
+                ClearReceipt();
+                BeginDonor();
+                return;
+            }
+        }
         Plugin.TargetManager.Target = b;
         Plugin.TargetManager.FocusTarget = b;
         if (Plugin.TargetManager.FocusTarget?.GameObjectId != b!.GameObjectId) throw new InvalidOperationException("Bをフォーカスできません");
-        dropOwned = true;
-        foreach (var (key,count) in manifest) SetQuantity(key,count);
-        Action("Dropbox.BeginTradingQueue");
+        tradeOperation = "ゲーム内トレード申し込み";
+        StartSlotTrade(manifest);
         Enter(Step.Trading,"Dropboxで取引中。双方の所持数を照合",600);
     }
+    private bool LocalMaterialDelivery => ProcurementCollection || deliveryTargets != null && trialWorld == null;
+    private Dictionary<uint,int>? senderReserve;
+    private Dictionary<uint,int>? deliveryTargets, deliveryBudget;
+    private Dictionary<uint,int> keptOnSender = new();
+    private Dictionary<uint,int>? expectedBatchRemainder;
     private void VerifyTrade()
     {
         var busy = Busy("Dropbox.IsBusy");
@@ -529,25 +650,40 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         if (busy) return;
         var receipt = CurrentReceipt();
         if (receipt == null || !BagReady()) return;
-        var left = BagCounts(items);
+        var actual = BagCounts(items);
+        var left = manifest.ToDictionary(p=>p.Key,p=>actual.GetValueOrDefault(p.Key)-keptOnSender.GetValueOrDefault(p.Key));
+        if (left.Values.Any(v=>v < 0)) throw new InvalidOperationException("取引中に送り元の所持数が変わりました");
         if (manifest.All(p=>left.GetValueOrDefault(p.Key)==0 &&
             receipt.Counts.GetValueOrDefault(p.Key)-baseline.GetValueOrDefault(p.Key)==p.Value))
         {
+            AuditInventory("受け渡し完了・双方照合", string.Join(", ",manifest.Select(p => $"{p.Key}={p.Value}")));
             CloseDropbox();
             ClearReceipt();
             Report.Add($"{donor.Name}：Bへ {manifest.Values.Sum()}個 受け渡し完了");
+            if (deliveryBudget != null)
+            {
+                foreach (var (key,sent) in manifest) deliveryBudget[key % Hq] -= sent;
+                if (deliveryBudget.Values.All(v=>v==0)) donors.Clear();
+            }
             BeginDonor();
+        }
+        else if (left.Values.Any(v=>v>0) && left.Keys.All(manifest.ContainsKey) &&
+            manifest.All(p => left.GetValueOrDefault(p.Key) +
+                receipt.Counts.GetValueOrDefault(p.Key) - baseline.GetValueOrDefault(p.Key) == p.Value) &&
+            (expectedBatchRemainder == null || expectedBatchRemainder.All(p => left.GetValueOrDefault(p.Key) == p.Value)))
+        {
+            StartSlotTrade(left);
+            deadline = Environment.TickCount64 + 600000;
+            Status = $"{donor.Name} — 残り {left.Values.Sum()}個を順次受け渡し";
         }
         else Status = $"{donor.Name} — 受け渡し確認待ち（Aの残り {left.Values.Sum()}個）";
     }
     private const uint Hq = 1_000_000;
-    private static void SetQuantity(uint key,int count) => Plugin.PluginInterface
-        .GetIpcSubscriber<uint,bool,int,object>("Dropbox.SetItemQuantity").InvokeAction(key % Hq,key >= Hq,count);
     private void CloseDropbox()
     {
         if (!dropOwned) return;
         if (Busy("Dropbox.IsBusy")) Action("Dropbox.Stop");
-        foreach (var key in manifest.Keys) SetQuantity(key,0);
+
         dropOwned = false;
     }
     private void ClearReceipt()
@@ -556,29 +692,24 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             File.Delete(RequestPath(recipient));
         nonce = "";
     }
-    private void RestoreRetainer()
-    {
-        if (!suppressedByUs) return;
-        Plugin.PluginInterface.GetIpcSubscriber<bool,object>("AutoRetainer.SetSuppressed").InvokeAction(false);
-        suppressedByUs = false;
-    }
     internal void Stop(string reason = "手動停止")
     {
         if (Running) AuditInventory("停止", reason);
-        if (Running && donor.Id != 0 && trialWorld == null)
+        if (Running && donor.Id != 0 && trialWorld == null && senderReserve == null && !ProcurementCollection)
         {
             try { SaveResume(); }
             catch (Exception ex) { Plugin.Log.Warning(ex,"Could not save delivery resume state"); reason += "（再開情報の保存失敗）"; }
         }
-        queueScan?.Dispose();
-        queueScan = null;
+        if (ProcurementCollection) ProcurementResult = reason;
+        ProcurementCollection = false;
+        senderReserve = null;
         Status = reason;
         if (Running) Report.Add($"{donor.Name}：{reason}");
         step = Step.Idle;
         trialWorld = null;
         trialKey = 0;
         trialNumeric = false;
-        foreach (var cleanup in new System.Action[]{CloseDropbox, ClearReceipt, StopWalk, RestoreRetainer, StopTravel})
+        foreach (var cleanup in new System.Action[]{CloseDropbox, ClearReceipt, StopWalk, StopTravel})
             try { cleanup(); } catch (Exception ex) { Plugin.Log.Warning(ex,"Delivery cleanup failed"); }
         accountLease?.Dispose(); accountLease = null;
         recipientLease?.Dispose(); recipientLease = null;

@@ -33,8 +33,8 @@ internal sealed unsafe partial class AccountDelivery
                 w.Name.ToString().Equals(destination.Trim(),StringComparison.OrdinalIgnoreCase));
             if (world.RowId == 0 || world.RowId == Plugin.PlayerState.CurrentWorld.RowId)
                 throw new InvalidOperationException("移動先に別の公開ワールドを指定してください");
-            if (Busy("Lifestream.IsBusy") || AutoRetainerState("GetMultiModeStatus") || AutoRetainerState("IsBusy"))
-                throw new InvalidOperationException("LifestreamとAutoRetainerを待機状態にしてください");
+            if (Busy("Lifestream.IsBusy"))
+                throw new InvalidOperationException("Lifestreamを待機状態にしてください");
             Directory.CreateDirectory(Folder);
             senderAccount = LiveAccount();
             accountLease = Lease($"automation-account-{senderAccount}.lock");
@@ -55,7 +55,7 @@ internal sealed unsafe partial class AccountDelivery
             trialNumeric = false;
             trialArrived = 0;
             Report.Clear();
-            Enter(Step.Bell,"1個テスト：リテイナーを確認",360);
+            Enter(Step.ReturnHome,"1個テスト：回収前にホームワールドを確認",360);
             AuditInventory("1個テスト開始",trialWorld);
         }
         catch (Exception ex) { Stop(ex.Message); }

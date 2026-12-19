@@ -7,6 +7,30 @@ internal static class SharedConfigurationRecoveryRegression
     {
         WithStore((directory, gate) =>
         {
+            using var store = new SharedConfigurationStore(directory, gate);
+            var configuration = Sample(240);
+            store.LoadInto(configuration);
+            var plans = configuration.CraftPlans;
+            plans.ReusableParts[10] = 2;
+            plans.CompanyWorkers.Add(123);
+            plans.WorkOrders = [new(123, "Worker", [new(77, 2, 6)], new() { [89] = 4 })];
+            plans.DetailsUpdatedAtUtc = plans.UpdatedAtUtc = DateTime.UtcNow;
+            Check(store.TrySaveMerged(configuration, false, out _), "save FC assignments");
+            var path = Path.Combine(directory, "shared-config.json");
+            var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
+            var legacy = json["Configuration"]!["CraftPlans"]!.AsObject();
+            foreach (var key in new[] { "ReusableParts", "CompanyWorkers", "WorkOrders", "DetailsUpdatedAtUtc" })
+                legacy.Remove(key);
+            File.WriteAllText(path, json.ToJsonString());
+            using var restarted = new SharedConfigurationStore(directory, gate);
+            var restored = new Configuration();
+            restarted.LoadInto(restored);
+            Check(restored.CraftPlans.ReusableParts[10] == 2 && restored.CraftPlans.CompanyWorkers.Contains(123)
+                && restored.CraftPlans.WorkOrders![0].Jobs[0].Output == 6, "restore FC details after legacy rewrite");
+        });
+
+        WithStore((directory, gate) =>
+        {
             var path = Path.Combine(directory, "shared-config.json");
             using var store = new SharedConfigurationStore(directory, gate);
             var config = Sample(240);

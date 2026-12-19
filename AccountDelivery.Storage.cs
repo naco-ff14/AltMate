@@ -39,6 +39,14 @@ internal sealed unsafe partial class AccountDelivery
         }
         return counts;
     }
+    internal static Dictionary<uint,int>? CurrentMaterialCounts(HashSet<uint> ids)
+    {
+        if (!BagReady()) return null;
+        var counts = BagCounts(ids);
+        return ids.ToDictionary(id => id, id => counts.GetValueOrDefault(id) + counts.GetValueOrDefault(id + Hq));
+    }
+
+    private readonly Dictionary<(ulong Retainer, InventoryType Source, ushort Slot, uint Key), int> failedWithdrawals = new();
     private uint pendingKey;
     private int expected;
     private InventoryType pendingSource;
@@ -69,7 +77,14 @@ internal sealed unsafe partial class AccountDelivery
         if (!live.OrderBy(p=>p.Key).SequenceEqual(confirmedBags.OrderBy(p=>p.Key)))
         {
             AuditInventory("回収後の数量不一致",stage);
-            throw new InvalidOperationException(stage + "で回収済み所持数が変わりました。移動と取引を停止します");
+            var changes = confirmedBags.Keys.Union(live.Keys)
+                .Where(k => confirmedBags.GetValueOrDefault(k) != live.GetValueOrDefault(k))
+                .Select(k => $"{Plugin.DataManager.GetExcelSheet<Item>().GetRow(k % Hq).Name}{(k >= Hq ? " HQ" : "")} {confirmedBags.GetValueOrDefault(k)}→{live.GetValueOrDefault(k)}");
+            var message = $"{stage}で所持数が変わりました（{string.Join("、",changes)}）";
+            if (trialWorld != null) throw new InvalidOperationException(message);
+            Report.Add($"{donor.Name}：{message}。現在の所持数で続行");
+            confirmedBags = live;
+            if (step is Step.Travel or Step.Prepare) manifest = new(live);
         }
     }
     private bool Transfer(IEnumerable<InventoryType> sources)
@@ -94,17 +109,35 @@ internal sealed unsafe partial class AccountDelivery
                     numeric->FireCallbackInt(1);
                 }
             }
-            if (now > pendingUntil)
-                throw new InvalidOperationException($"取り出しを確認できません（元スロット残り{remaining}・所持{counts.GetValueOrDefault(pendingKey)}/{expected}）");
+
             if (remaining != expectedSlotRemaining || SourceCount(sources,pendingKey) != expectedSourceTotal ||
                 counts.GetValueOrDefault(pendingKey) != expected)
             {
                 matchingSince = 0;
+                if (now > pendingUntil)
+                {
+                    var owned = counts.GetValueOrDefault(pendingKey);
+                    var unchanged = remaining == expectedSlotRemaining + pendingQuantity &&
+                        owned == expected - pendingQuantity &&
+                        SourceCount(sources,pendingKey) == expectedSourceTotal + pendingQuantity;
+                    if (!unchanged || pendingRetainer == 0 || trialWorld != null)
+                        throw new InvalidOperationException($"取り出しを確認できません（元スロット残り{remaining}・所持{owned}/{expected}）");
+                    var id = (pendingRetainer, pendingSource, pendingSlot, pendingKey);
+                    var failures = failedWithdrawals.GetValueOrDefault(id) + 1;
+                    failedWithdrawals[id] = failures;
+                    var name = Plugin.DataManager.GetExcelSheet<Item>().GetRow(pendingKey % Hq).Name;
+                    var action = failures == 1 ? "再試行" : "未回収として続行";
+                    var detail = $"{name}{(pendingKey >= Hq ? " HQ" : "")} ×{pendingQuantity}（{pendingSource}[{pendingSlot}]）";
+                    AuditInventory("取り出し未反映：" + action,detail);
+                    if (failures > 1) Report.Add($"{donor.Name}：未回収 {detail}");
+                    pendingKey = 0;
+                }
                 return false;
             }
             if (matchingSince == 0) matchingSince = now;
             if (now-matchingSince < 1500) return false;
             AuditInventory("取り出し両側照合", $"{pendingSource}[{pendingSlot}] key={pendingKey} 移動数={pendingQuantity} 元残数={remaining}");
+            failedWithdrawals.Remove((pendingRetainer,pendingSource,pendingSlot,pendingKey));
             confirmedBags![pendingKey] = expected;
             if (trialWorld != null) trialKey = pendingKey;
             pendingKey = 0;
@@ -119,6 +152,7 @@ internal sealed unsafe partial class AccountDelivery
             {
                 var slot = source->GetInventorySlot(i);
                 if (slot == null || slot->Quantity == 0 || !items.Contains(slot->ItemId)) continue;
+                if (failedWithdrawals.GetValueOrDefault((selected,type,i,Key(slot))) >= 2) continue;
                 var stackSize = Plugin.DataManager.GetExcelSheet<Item>().GetRow(slot->ItemId).StackSize;
                 var quantity = trialWorld == null ? (int)slot->Quantity : 1;
                 foreach (var dest in bags)
@@ -166,15 +200,167 @@ internal sealed unsafe partial class AccountDelivery
         }
         return true;
     }
+    private bool collectionStoresKnown, collectSavedSaddle;
+    private readonly HashSet<ulong> collectionRetainers = new();
+    private void ReadCollectionStores()
+    {
+        if (collectionStoresKnown) return;
+        collectSavedSaddle = false;
+        collectionRetainers.Clear();
+        foreach (var id in items)
+        {
+            if (deliveryBudget != null && deliveryBudget.GetValueOrDefault(id) <= 0) continue;
+            foreach (var row in SavedStock(id))
+            {
+                if (row.ItemId != id || row.Quantity <= 0 || !BelongsTo(row,donor)) continue;
+                if (row.StorageKind == ItemStorageKind.Saddlebag) collectSavedSaddle = true;
+                if (row.StorageKind == ItemStorageKind.Retainer && row.OwnerKey.StartsWith("retainer:",StringComparison.Ordinal) &&
+                    ulong.TryParse(row.OwnerKey.AsSpan("retainer:".Length),out var retainerId))
+                    collectionRetainers.Add(retainerId);
+            }
+        }
+        collectionStoresKnown = true;
+    }
+    private void ReturnHomeForCollection()
+    {
+        if (Busy("Lifestream.IsBusy")) return;
+        if (trialWorld == null)
+        {
+            ReadCollectionStores();
+            if (!collectSavedSaddle && collectionRetainers.Count == 0)
+            {
+                Enter(Step.FinishCollection,"保管先に対象品なし。所持品を確認");
+                return;
+            }
+        }
+        if (LocalMaterialDelivery)
+        {
+            if (!BagReady()) return;
+            if (collectSavedSaddle) Enter(Step.Saddle,"現在地でチョコボかばんから回収");
+            else Enter(Step.Bell,"近くの呼び鈴を確認",360);
+            return;
+        }
+        var home = Plugin.PlayerState.HomeWorld;
+        var current = Plugin.PlayerState.CurrentWorld.RowId;
+        if (home.RowId == 0 || current == 0) return;
+        if (current != home.RowId)
+        {
+            if (!requested)
+            {
+                var name = home.Value.Name.ToString();
+                ChangeDeliveryWorld(name);
+                lsOwned = requested = true;
+                Status = $"{donor.Name} — {name}への帰還待ち";
+            }
+            return;
+        }
+        if (!BagReady()) return;
+        lsOwned = false;
+        AuditInventory("回収前のホームワールド確認", home.Value.Name.ToString());
+        if (trialWorld == null && collectSavedSaddle) Enter(Step.Saddle,"チョコボかばんから回収");
+        else Enter(Step.Bell,"リテイナーを確認",360);
+    }
+    private Dictionary<uint,int>? saddleBefore, saddleSample;
+    private long saddleStableSince;
+    private bool verifyingSaddle, sawSaddleClosed;
+    private int saddleRetry;
+
+    private Dictionary<uint,int> SaddleCounts()
+    {
+        var result = new Dictionary<uint,int>();
+        foreach (var type in saddle.Where(Loaded))
+        {
+            var bag = Container(type);
+            for (int i = 0; i < bag->Size; i++)
+            {
+                var slot = bag->GetInventorySlot(i);
+                if (slot == null || slot->Quantity <= 0 || !items.Contains(slot->ItemId)) continue;
+                var key = Key(slot);
+                result[key] = result.GetValueOrDefault(key) + (int)slot->Quantity;
+            }
+        }
+        return result;
+    }
+
     private void CollectSaddle()
     {
         var agent = AgentModule.Instance()->GetAgentByInternalId(AgentId.InventoryBuddy);
         if (agent == null) return;
-        if (!agent->IsAgentActive()) { agent->Show(); return; }
-        if (!Loaded(saddle[0]) || !Loaded(saddle[1]) || !Transfer(saddle.Where(Loaded))) return;
-        plugin.ItemInventoryScanner.RefreshDeliveryInventory(false);
+        if (!agent->IsAgentActive())
+        {
+            sawSaddleClosed = true;
+            saddleSample = null;
+            agent->Show();
+            return;
+        }
+        if (verifyingSaddle && !sawSaddleClosed) return;
+        if (SubmarineCycle.ReadyAddon("InventoryBuddy") == null || !BagReady() ||
+            !Loaded(saddle[0]) || !Loaded(saddle[1])) return;
+
+        if (saddleBefore == null || verifyingSaddle)
+        {
+            var current = SaddleCounts();
+            var now = Environment.TickCount64;
+            if (saddleSample == null || saddleSample.Count != current.Count ||
+                current.Any(p => saddleSample.GetValueOrDefault(p.Key) != p.Value))
+            {
+                saddleSample = current;
+                saddleStableSince = now;
+                return;
+            }
+            if (now - saddleStableSince < 2500) return;
+            var live = BagCounts(items);
+            if (verifyingSaddle)
+            {
+                var keys = saddleBefore!.Keys.Union(current.Keys).Union(live.Keys).Union(confirmedBags!.Keys).ToArray();
+                if (keys.Any(k => live.GetValueOrDefault(k) + current.GetValueOrDefault(k) != saddleBefore.GetValueOrDefault(k)))
+                    {
+                    Report.Add($"{donor.Name}：かばん再表示後の実数で続行");
+                    AuditInventory("かばん再表示後に数量更新");
+                    saddleBefore = new(live);
+                    foreach (var (key,count) in current) saddleBefore[key] = saddleBefore.GetValueOrDefault(key) + count;
+                }
+                if (current.Count == 0)
+                {
+                    VerifyCollectedBags("チョコボかばん再表示後");
+                    AuditInventory("チョコボかばん再表示後の照合完了");
+                    plugin.ItemInventoryScanner.RefreshDeliveryInventory(false);
+                    agent->Hide();
+                    Enter(Step.Bell,"リテイナー呼び出しベルへ移動",360);
+                    return;
+                }
+                if (++saddleRetry > 1)
+                {
+                    confirmedBags = live;
+                    Report.Add($"{donor.Name}：再回収後もかばんに残った素材をスキップ");
+                    plugin.ItemInventoryScanner.RefreshDeliveryInventory(false);
+                    agent->Hide();
+                    Enter(Step.Bell,"リテイナー呼び出しベルへ移動",360);
+                    return;
+                }
+                AuditInventory("チョコボかばん再表示後に残数を確認", string.Join(",",current.Select(p=>$"{p.Key}={p.Value}")));
+                confirmedBags = live;
+                verifyingSaddle = false;
+            }
+            else
+            {
+                saddleBefore = new(live);
+                foreach (var (key,count) in current) saddleBefore[key] = saddleBefore.GetValueOrDefault(key) + count;
+                if (current.Count == 0)
+                {
+                    plugin.ItemInventoryScanner.RefreshDeliveryInventory(false);
+                    agent->Hide();
+                    Enter(Step.Bell,"リテイナー呼び出しベルへ移動",360);
+                    return;
+                }
+            }
+        }
+        if (!Transfer(saddle.Where(Loaded))) return;
+        verifyingSaddle = true;
+        sawSaddleClosed = false;
+        saddleSample = null;
+        Status = $"{donor.Name} — かばんを開き直して回収結果を照合";
         agent->Hide();
-        Enter(Step.Bell,"リテイナー呼び出しベルへ移動",360);
     }
     private Task<List<Vector3>>? path;
     private bool walking;
@@ -199,29 +385,55 @@ internal sealed unsafe partial class AccountDelivery
         walking = true;
         return false;
     }
+    private const uint BellTerritory = 129; // Limsa Lominsa Lower Decks
+    private const uint LimsaAetheryte = 8;
+    private bool resumeInLimsa;
+    private bool bellRouteStarted;
+    private bool bellTeleportAccepted;
+    private ulong deliveryBell;
+    private long bellIdleSince;
+    private int bellRetries;
     private void ApproachBell()
     {
-        if (Busy("Lifestream.IsBusy") || AutoRetainerState("IsBusy")) return;
-        lsOwned = false;
-        if (Plugin.PlayerState.CurrentWorld.RowId != Plugin.PlayerState.HomeWorld.RowId)
+        if (trialWorld == null && !ProcurementCollection)
         {
-            if (!requested) { ChangeDeliveryWorld(Plugin.PlayerState.HomeWorld.Value.Name.ToString()); requested=true; lsOwned=true; }
-            return;
+            ReadCollectionStores();
+            if (collectionRetainers.Count == 0)
+            {
+                Enter(Step.FinishCollection,"リテイナーに対象品なし。所持品を確認");
+                return;
+            }
+        }
+        if (!ProcurementCollection && Busy("Lifestream.IsBusy")) return;
+        lsOwned = false;
+        if (resumeInLimsa && Plugin.ClientState.TerritoryType == BellTerritory)
+            bellRouteStarted = true;
+        if (!LocalMaterialDelivery && !bellRouteStarted)
+        {
+            var player = Plugin.ObjectTable.LocalPlayer!;
+            var atArrival = bellTeleportAccepted && Plugin.ClientState.TerritoryType == BellTerritory &&
+                Plugin.ObjectTable.Any(x => x.ObjectKind == ObjectKind.Aetheryte && x.BaseId == LimsaAetheryte &&
+                    Vector3.Distance(x.Position, player.Position) <= 20f);
+            if (!atArrival || Plugin.Condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.Casting])
+            {
+                bellTeleportAccepted |= TeleportTo(BellTerritory);
+                return;
+            }
+            bellRouteStarted = true;
+            Status = $"{donor.Name} — リムサ到着、呼び鈴への経路を探索";
         }
         var label = Plugin.DataManager.GetExcelSheet<EObjName>().GetRow(2000401).Singular.ToString();
         var position = Plugin.ObjectTable.LocalPlayer!.Position;
         var bell = Plugin.ObjectTable.Where(x=>x.IsTargetable && (x.ObjectKind is ObjectKind.EventObj or ObjectKind.HousingEventObject) && (x.BaseId==2000401 || x.Name.TextValue==label)).OrderBy(x=>Vector3.DistanceSquared(position,x.Position)).FirstOrDefault();
         if (bell == null)
         {
-            if (Plugin.ClientState.TerritoryType != 129) TeleportTo(129);
+            Status = LocalMaterialDelivery ? $"{donor.Name} — 現在地の近くに呼び鈴が見つかりません" : $"{donor.Name} — リムサの呼び鈴の読み込み待ち";
             return;
         }
         if (!Walk(bell.Position,3f)) return;
-        if (AutoRetainerLoaded && !Busy("AutoRetainer.GetSuppressed"))
-        {
-            Plugin.PluginInterface.GetIpcSubscriber<bool,object>("AutoRetainer.SetSuppressed").InvokeAction(true);
-            suppressedByUs=true;
-        }
+        deliveryBell = bell.GameObjectId;
+        bellIdleSince = Environment.TickCount64;
+        bellRetries = 0;
         TargetSystem.Instance()->InteractWithObject((NativeObject*)bell.Address,false);
         teleportTerritory=0;
         Enter(Step.Retainers,"リテイナーから回収");
@@ -229,7 +441,41 @@ internal sealed unsafe partial class AccountDelivery
     private void CollectRetainers()
     {
         var list=SubmarineCycle.ReadyAddon("RetainerList");
-        if (requested) { if (list==null && SubmarineCycle.ReadyAddon("Talk")==null) Collected(); else plugin.SubmarineCycle.AdvanceRetainerDialogue(); return; }
+        var now = Environment.TickCount64;
+        var talk = SubmarineCycle.ReadyAddon("Talk");
+        if (requested)
+        {
+            if (list != null && now - bellIdleSince >= 3000)
+            {
+                list->FireCallbackInt(-1);
+                bellIdleSince = now;
+            }
+            else if (talk != null) plugin.SubmarineCycle.AdvanceRetainerDialogue();
+            else if (list == null) Collected();
+            return;
+        }
+        var agent=AgentModule.Instance()->GetAgentByInternalId(AgentId.Retainer);
+        if (list == null && talk == null && (agent == null || !agent->IsAgentActive()) &&
+            !Plugin.Condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.OccupiedSummoningBell] &&
+            SubmarineCycle.ReadyAddon("SelectString") == null && SubmarineCycle.ReadyAddon("SelectYesno") == null &&
+            SubmarineCycle.ReadyAddon("InputNumeric") == null)
+        {
+            if (now - bellIdleSince < 4000) return;
+            if (pendingKey != 0) throw new InvalidOperationException("取り出しの数量確認中に呼び鈴が閉じました");
+            var bell = Plugin.ObjectTable.FirstOrDefault(x => x.GameObjectId == deliveryBell && x.IsTargetable &&
+                Vector3.Distance(Plugin.ObjectTable.LocalPlayer!.Position,x.Position) <= 3f);
+            if (bell == null || bellRetries >= 3) throw new InvalidOperationException("呼び鈴の画面を再表示できません");
+            VerifyCollectedBags("呼び鈴の再操作前");
+            selected = 0;
+            closing = false;
+            bellIdleSince = now;
+            bellRetries++;
+            Status = $"{donor.Name} — 呼び鈴を再操作（{bellRetries}/3）";
+            AuditInventory("呼び鈴の再操作", Status);
+            TargetSystem.Instance()->InteractWithObject((NativeObject*)bell.Address,false);
+            return;
+        }
+        bellIdleSince = now;
         var manager=RetainerManager.Instance();
         if (manager==null || !manager->IsReady) return;
         if (list!=null)
@@ -241,7 +487,11 @@ internal sealed unsafe partial class AccountDelivery
             {
                 var r=manager->GetRetainerBySortedIndex(i);
                 if (r==null || r->RetainerId==0 || visited.Contains(r->RetainerId)) continue;
-                if (trialWorld == null && !plugin.ItemInventory.MayHoldDeliveryItems(r->RetainerId,items)) continue;
+                if (trialWorld == null && !ProcurementCollection)
+                {
+                    ReadCollectionStores();
+                    if (!collectionRetainers.Contains(r->RetainerId)) continue;
+                }
                 var flag=11+i*10;
                 if (flag>=list->AtkValuesCount || !list->AtkValues[flag].Bool) throw new InvalidOperationException("呼び出せないリテイナーがいます");
                 selected=r->RetainerId;
@@ -254,7 +504,6 @@ internal sealed unsafe partial class AccountDelivery
             requested=true;
             return;
         }
-        var agent=AgentModule.Instance()->GetAgentByInternalId(AgentId.Retainer);
         if (agent!=null && agent->IsAgentActive() && !closing)
         {
             var active=manager->GetActiveRetainer();
@@ -270,23 +519,54 @@ internal sealed unsafe partial class AccountDelivery
         if (selected!=0 && SubmarineCycle.SelectRetainerOption(closing)) return;
         plugin.SubmarineCycle.AdvanceRetainerDialogue();
     }
-    private IEnumerator<Item>? queueScan;
-    private bool CheckEmptyQueue()
+    private void StartSlotTrade(Dictionary<uint,int> remaining)
     {
-        queueScan ??= Plugin.DataManager.GetExcelSheet<Item>().AsEnumerable().GetEnumerator();
-        var get = Plugin.PluginInterface.GetIpcSubscriber<uint,bool,int>("Dropbox.GetItemQuantity");
-        for (var i=0;i<512;i++)
+        // Dropbox 1.0.2.15 exposes quantity IPC only for entries initialized by its UI.
+        // Use its normal /trade task with our own inventory slots, separate from its UI selection.
+        var active = AppDomain.CurrentDomain.GetAssemblies().Where(a =>
+            a.GetName().Name == "Dropbox" &&
+            Plugin.PluginInterface.GetPlugin(a) is { IsLoaded: true, InternalName: "Dropbox" }).ToArray();
+        if (active.Length != 1)
+            throw new InvalidOperationException($"使用中のDropboxを特定できません（候補 {active.Length} 件）");
+        var assembly = active[0];
+        var entry = assembly?.GetType("Dropbox.QueueEntry");
+        var ctor = entry?.GetConstructor([typeof(InventoryType), typeof(int), typeof(int)]);
+        var enqueue = entry == null ? null : assembly?.GetType("Dropbox.TaskAddItemsToTrade")?.GetMethod(
+            "Enqueue", [typeof(IEnumerable<>).MakeGenericType(entry), typeof(int)]);
+        if (ctor == null || enqueue == null || entry == null)
+            throw new InvalidOperationException("このDropboxではスロット指定トレードを利用できません");
+
+        var offers = new List<object>(5);
+        var offered = new Dictionary<uint,int>();
+        var counts = new Dictionary<uint,int>();
+        foreach (var type in bags)
         {
-            if (!queueScan.MoveNext())
+            var container = Container(type);
+            for (int i = 0; i < container->Size; i++)
             {
-                queueScan.Dispose();
-                queueScan = null;
-                return true;
+                var slot = container->GetInventorySlot(i);
+                if (slot == null || slot->Quantity <= 0 || !remaining.ContainsKey(Key(slot))) continue;
+                if (slot->SpiritbondOrCollectability != 0 || slot->GlamourId != 0)
+                    throw new InvalidOperationException($"取引できない所持品です（ID {slot->ItemId}）");
+                var key = Key(slot);
+                var quantity = Math.Min((int)slot->Quantity,remaining[key] - offered.GetValueOrDefault(key));
+                if (offers.Count < 5 && quantity > 0)
+                {
+                    offers.Add(ctor.Invoke([type, i, quantity]));
+                    offered[key] = offered.GetValueOrDefault(key) + quantity;
+                }
+                counts[key] = counts.GetValueOrDefault(key) + (int)slot->Quantity;
             }
-            var row = queueScan.Current;
-            if (row.RowId != 0 && (get.InvokeFunc(row.RowId,false)>0 || (row.CanBeHq && get.InvokeFunc(row.RowId,true)>0)))
-                throw new InvalidOperationException("Dropboxの既存キューを空にしてください");
         }
-        return false;
+        if (offers.Count == 0 || remaining.Any(p => counts.GetValueOrDefault(p.Key) != p.Value + keptOnSender.GetValueOrDefault(p.Key)))
+            throw new InvalidOperationException("取引直前に所持数が変わりました");
+
+        dropOwned = true;
+        expectedBatchRemainder = new(remaining);
+        foreach (var (key,count) in offered) expectedBatchRemainder[key] -= count;
+        var slots = Array.CreateInstance(entry, offers.Count);
+        Array.Copy(offers.ToArray(), slots, offers.Count);
+        AuditInventory("トレード申込", string.Join(", ", offered.Select(p => $"{p.Key}={p.Value}")));
+        enqueue.Invoke(null, [slots, 0]);
     }
 }

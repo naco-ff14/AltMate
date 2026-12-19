@@ -78,8 +78,8 @@ internal sealed unsafe partial class AccountDelivery
                 .DistinctBy(r=>r.World);
             worlds.Enqueue((originName,originWorld));
             foreach (var world in probes.Where(w=>w.World!=originWorld)) worlds.Enqueue(world);
-            if (Busy("Lifestream.IsBusy") || AutoRetainerState("GetMultiModeStatus"))
-                throw new InvalidOperationException("LifestreamとAutoRetainerマルチモードを待機状態にしてください");
+            if (Busy("Lifestream.IsBusy"))
+                throw new InvalidOperationException("Lifestreamを待機状態にしてください");
             Directory.CreateDirectory(Folder);
             discoveryLease = Lease($"automation-account-{originAccount}.lock");
             originSlot = -1;

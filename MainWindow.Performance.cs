@@ -11,8 +11,7 @@ public sealed partial class MainWindow
 
     private static void DrawPerformanceDiagnostics()
     {
-        if (!ImGui.TreeNode(Loc.L("カクつき計測（このクライアントのみ）", "Performance capture (this client only)")))
-            return;
+        ImGui.TextUnformatted(Loc.L("カクつき計測（このクライアントのみ）", "Performance capture (this client only)"));
 
         ImGui.TextWrapped(Loc.L("30秒だけ計測します。キャラ名や座標は記録せず、結果はこの画面だけに表示します。",
             "Capture 30 seconds. No names or coordinates are collected; results stay in this view."));
@@ -56,6 +55,5 @@ public sealed partial class MainWindow
             if (export is not null)
                 ImGui.SetClipboardText(export.ToString());
         }
-        ImGui.TreePop();
     }
 }

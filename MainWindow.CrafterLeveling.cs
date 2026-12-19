@@ -281,13 +281,13 @@ public sealed partial class MainWindow
         var hasList = crafterPreparationItems.Count > 0;
         var missing = crafterPreparationItems.Count(x => !x.IsGear && x.MissingCount > 0);
         ImGui.BeginDisabled(!hasList || automation.IsRunning);
-        if (ImGui.Button(Loc.L("製作開始", "Start crafting"),
+        if (RunButton(Loc.L("製作開始", "Start crafting"),
                 new Vector2(180 * ImGuiHelpers.GlobalScale, 34 * ImGuiHelpers.GlobalScale)))
             automation.Start(settings);
         ImGui.EndDisabled();
         ImGui.SameLine();
         ImGui.BeginDisabled(!automation.IsRunning);
-        if (ImGui.Button(Loc.L("停止", "Stop"),
+        if (RunButton(Loc.L("停止", "Stop"),
                 new Vector2(100 * ImGuiHelpers.GlobalScale, 34 * ImGuiHelpers.GlobalScale)))
             automation.Stop();
         ImGui.EndDisabled();

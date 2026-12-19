@@ -9,14 +9,14 @@ internal sealed unsafe partial class AccountDelivery
 {
     private sealed record ResumeData(ulong Origin, ulong Account, ulong Recipient, Sender Current,
         Sender[] Remaining, uint[] Items, ulong[] Verified, Step Phase,
-        Dictionary<uint,int> Manifest, Dictionary<uint,int> Baseline);
+        Dictionary<uint,int> Manifest, Dictionary<uint,int> Baseline, Dictionary<uint,int>? Targets = null, Dictionary<uint,int>? Budget = null, Dictionary<uint,int>? Kept = null);
     private static string ResumePath(ulong id) => Path.Combine(Folder,$"delivery-paused-{id}.json");
     private string? activeResumeFile;
     private void SaveResume()
     {
         activeResumeFile = ResumePath(donor.Id);
         WriteAtomic(activeResumeFile,new ResumeData(deliveryOrigin,senderAccount,recipient,donor,
-            donors.ToArray(),items.ToArray(),lobbyVerifiedDonors.ToArray(),step,manifest,baseline));
+            donors.ToArray(),items.ToArray(),lobbyVerifiedDonors.ToArray(),step,manifest,baseline,deliveryTargets,deliveryBudget,keptOnSender));
         activeResumeFile = null;
     }
     private void ClearResumeFile()
@@ -49,14 +49,13 @@ internal sealed unsafe partial class AccountDelivery
             if (data == null || data.Current.Id != me || me == data.Recipient || LiveAccount()==0)
                 throw new InvalidOperationException("停止した送り元でログインしてください");
             if (!Receivers().Any(p=>p.ContentId == data.Recipient))
-                throw new InvalidOperationException("前回の受取キャラBを受け取り待機にしてください");
+                throw new InvalidOperationException("前回の受取キャラBでログインし、AltMateを読み込んでください");
             if (data.Phase is Step.Travel or Step.Prepare)
             {
                 if (!BagReady()) throw new InvalidOperationException("再開前に所持品の読み込みを待ってください");
-                if (!BagCounts(data.Items.ToHashSet()).OrderBy(p=>p.Key).SequenceEqual(data.Manifest.OrderBy(p=>p.Key)))
-                    throw new InvalidOperationException("停止前に回収した数量と一致しないため再開を中止しました。前回の記録は保持されています");
+
             }
-            if (Busy("Dropbox.IsBusy") || AutoRetainerState("GetMultiModeStatus") || Busy("Lifestream.IsBusy"))
+            if (Busy("Dropbox.IsBusy") || Busy("Lifestream.IsBusy"))
                 throw new InvalidOperationException("移動・トレードの終了を待って再開してください");
             accountLease = Lease($"automation-account-{data.Account}.lock");
             recipientLease = Lease($"trade-recipient-{data.Recipient}.lock");
@@ -69,12 +68,32 @@ internal sealed unsafe partial class AccountDelivery
             donors.Clear();
             donors.Enqueue(data.Current);
             foreach (var c in data.Remaining) donors.Enqueue(c);
+            deliveryTargets = data.Targets;
+            deliveryBudget = data.Budget;
             BeginDonor();
             activeResumeFile = ResumePath(me);
+            resumeInLimsa = Plugin.ClientState.TerritoryType == BellTerritory &&
+                Plugin.PlayerState.CurrentWorld.RowId == Plugin.PlayerState.HomeWorld.RowId;
+            if ((LocalMaterialDelivery || resumeInLimsa) && data.Phase == Step.Retainers &&
+                Plugin.Condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.OccupiedSummoningBell])
+            {
+                var manager = FFXIVClientStructs.FFXIV.Client.Game.RetainerManager.Instance();
+                var active = manager == null ? null : manager->GetActiveRetainer();
+                selected = active == null ? 0 : active->RetainerId;
+                var pos = Plugin.ObjectTable.LocalPlayer!.Position;
+                deliveryBell = Plugin.ObjectTable.Where(x => x.BaseId == 2000401 && x.IsTargetable)
+                    .OrderBy(x => System.Numerics.Vector3.DistanceSquared(pos,x.Position)).FirstOrDefault()?.GameObjectId ?? 0;
+                bellRetries = 0;
+                bellIdleSince = Environment.TickCount64;
+                Enter(Step.Retainers,"開いている呼び鈴から回収を再開");
+            }
+            else if ((LocalMaterialDelivery || resumeInLimsa) && data.Phase is Step.Bell or Step.Retainers)
+                Enter(Step.Bell,"現在地から呼び鈴へ",360);
             if (data.Phase == Step.Trading)
             {
                 manifest = data.Manifest;
                 baseline = data.Baseline;
+                keptOnSender = data.Kept ?? new();
                 nonce = Guid.NewGuid().ToString("N");
                 WriteAtomic(RequestPath(recipient),new ReceiptRequest(nonce,me,Plugin.ObjectTable.LocalPlayer!.GameObjectId,recipient,items.ToArray(),DateTime.UtcNow));
                 Enter(Step.Trading,"停止前の取引結果を照合",600);

@@ -300,12 +300,12 @@ public sealed partial class MainWindow
 
         var automation = service.Automation;
         ImGui.BeginDisabled(!plan.CanExecute || automation.IsRunning);
-        if (ImGui.Button(Loc.L("この計画で実行開始", "Start this plan")))
+        if (RunButton(Loc.L("この計画で実行開始", "Start this plan")))
             automation.Start(plan);
         ImGui.EndDisabled();
         ImGui.SameLine();
         ImGui.BeginDisabled(!automation.IsRunning);
-        if (ImGui.Button(Loc.L("停止", "Stop")))
+        if (RunButton(Loc.L("停止", "Stop")))
             automation.Stop();
         ImGui.EndDisabled();
         ImGui.SameLine();

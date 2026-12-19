@@ -227,6 +227,18 @@ internal sealed class SharedConfigurationStore : IDisposable
             var document = PluginJson.Deserialize<SharedDocument>(text);
             if (document?.Configuration is null || document.Revision is <= 0 or >= 9_007_199_254_740_990L)
                 throw new JsonException("Shared configuration envelope or revision is invalid.");
+            if (File.Exists(PlannerPath))
+            {
+                try
+                {
+                    var protectedPlan = PluginJson.Deserialize<CraftPlanSettings>(File.ReadAllText(PlannerPath));
+                    document.Configuration.CraftPlans = MergePlans(document.Configuration.CraftPlans, protectedPlan);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+                {
+                    Plugin.Log.Warning(error, "AltMate: failed to read FC planner snapshot.");
+                }
+            }
             return (ReadState.Ready, document, null);
         }
         catch (FileNotFoundException) { return (ReadState.Missing, null, null); }
@@ -259,11 +271,59 @@ internal sealed class SharedConfigurationStore : IDisposable
             document.Revision = previous + 1;
     }
 
+    // Older game clients rewrite shared-config without the FC planner fields.
+    // Keep their latest explicit values under the same cross-process mutex.
+    private string PlannerPath => Path.Combine(Path.GetDirectoryName(path)!, "fc-planner.json");
+    private DateTime protectedPlanStamp;
+
+    private static CraftPlanSettings MergePlans(CraftPlanSettings? current, CraftPlanSettings? incoming)
+    {
+        if (incoming == null) return current ?? new();
+        if (current == null) return incoming;
+        var plan = incoming.UpdatedAtUtc >= current.UpdatedAtUtc ? incoming : current;
+        var other = ReferenceEquals(plan, incoming) ? current : incoming;
+        bool migrate = plan.DetailsUpdatedAtUtc == default && other.DetailsUpdatedAtUtc == default &&
+            plan.UpdatedAtUtc == other.UpdatedAtUtc && plan.ReusableParts.Count == 0 &&
+            plan.CompanyWorkers.Count == 0 && plan.WorkOrders == null;
+        if (other.DetailsUpdatedAtUtc > plan.DetailsUpdatedAtUtc || migrate)
+        {
+            plan.ReusableParts = other.ReusableParts;
+            plan.CompanyWorkers = other.CompanyWorkers;
+            plan.WorkOrders = plan.CompanyCrafts.Select(x => (x.SequenceId, x.Quantity))
+                .SequenceEqual(other.CompanyCrafts.Select(x => (x.SequenceId, x.Quantity))) ? other.WorkOrders : null;
+            plan.DetailsUpdatedAtUtc = other.DetailsUpdatedAtUtc;
+        }
+        if (plan.WorkOrders != null && other.WorkOrders != null &&
+            !ReferenceEquals(plan.WorkOrders, other.WorkOrders))
+        {
+            foreach (var worker in plan.WorkOrders)
+            {
+                var peer = other.WorkOrders.FirstOrDefault(w => w.Id == worker.Id && w.AssignmentId == worker.AssignmentId);
+                if (peer == null || ReferenceEquals(worker, peer)) continue;
+                foreach (var (item, progress) in peer.Progress)
+                    if (!worker.Progress.TryGetValue(item, out var saved) || progress.UpdatedAtUtc > saved.UpdatedAtUtc)
+                        worker.Progress[item] = progress;
+            }
+        }
+        return plan;
+    }
+
     private void WriteUnsafe(SharedDocument document, ReadState primaryState)
     {
         var temporary = path + "." + Environment.ProcessId + ".tmp";
         try
         {
+            var plan = document.Configuration.CraftPlans;
+            if (plan != null && plan.DetailsUpdatedAtUtc == default &&
+                (plan.CompanyWorkers.Count > 0 || plan.ReusableParts.Count > 0 || plan.WorkOrders != null))
+                plan.DetailsUpdatedAtUtc = plan.UpdatedAtUtc;
+            if (plan != null && plan.DetailsUpdatedAtUtc > protectedPlanStamp)
+            {
+                var plannerTemp = PlannerPath + ".tmp";
+                File.WriteAllText(plannerTemp, PluginJson.Serialize(plan));
+                File.Move(plannerTemp, PlannerPath, overwrite: true);
+                protectedPlanStamp = plan.DetailsUpdatedAtUtc;
+            }
             File.WriteAllText(temporary, PluginJson.Serialize(document, indented: true));
             if (primaryState == ReadState.Missing)
             {
@@ -381,9 +441,7 @@ internal sealed class SharedConfigurationStore : IDisposable
                 pair.Value.Progress.UpdatedAt >= existing.Progress.UpdatedAt)
                 target.CrafterLevelingCharacters[pair.Key] = pair.Value;
         }
-        if (incoming.CraftPlans is { } incomingPlans &&
-            (target.CraftPlans is null || incomingPlans.UpdatedAtUtc >= target.CraftPlans.UpdatedAtUtc))
-            target.CraftPlans = incomingPlans;
+        target.CraftPlans = MergePlans(target.CraftPlans, incoming.CraftPlans);
         foreach (var pair in incoming.HousingDemolition)
         {
             if (!target.HousingDemolition.TryGetValue(pair.Key, out var existing) ||

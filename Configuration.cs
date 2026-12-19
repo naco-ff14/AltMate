@@ -1,3 +1,4 @@
+using System.Linq;
 using Dalamud.Configuration;
 using System;
 using System.Collections.Generic;
@@ -110,11 +111,27 @@ public sealed class Configuration : IPluginConfiguration
     public void Save() => Plugin.SaveConfiguration(this);
 }
 
+public sealed record CraftJob(uint Item, int Crafts, int Output);
+public sealed record CraftProgress(int Crafts, DateTime UpdatedAtUtc);
+public sealed record WorkerOrder(ulong Id, string Name, List<CraftJob> Jobs, Dictionary<uint,int> Ingredients)
+{
+    public Guid AssignmentId { get; set; }
+    public Dictionary<uint,CraftProgress> Progress { get; set; } = new();
+    public Dictionary<uint,int>? DeliveryOutputs { get; set; }
+    public Dictionary<uint,int> IntermediateOutputs() => Jobs.ToDictionary(j => j.Item,
+        j => Math.Min(Math.Max(0, j.Output - (DeliveryOutputs?.GetValueOrDefault(j.Item) ?? 0)),
+            (j.Crafts - Math.Clamp(Progress.GetValueOrDefault(j.Item)?.Crafts ?? 0, 0, j.Crafts)) * (j.Output / Math.Max(1, j.Crafts))));
+}
+
 [Serializable]
 public sealed class CraftPlanSettings
 {
     public List<SavedRecipePlanEntry> Recipes { get; set; } = new();
     public List<SavedCompanyCraftPlanEntry> CompanyCrafts { get; set; } = new();
+    public Dictionary<uint,int> ReusableParts { get; set; } = new();
+    public HashSet<ulong> CompanyWorkers { get; set; } = new();
+    public WorkerOrder[]? WorkOrders { get; set; }
+    public DateTime DetailsUpdatedAtUtc { get; set; }
     public DateTime UpdatedAtUtc { get; set; }
 }
 
