@@ -96,7 +96,7 @@ public sealed partial class MainWindow
         var service = plugin.AccountDelivery;
         var receive = service.ReceiveEnabled;
         if (ImGui.Checkbox("Bとして受け取りを確認する",ref receive)) service.ReceiveEnabled = receive;
-        ImGui.TextWrapped("B側でDropboxの自動受取を設定し、受け取り確認を有効にしてください。送り元はAltMateでログインを確認し、ゲーム内のアカウント情報がAと一致したキャラです。初回は対象キャラごとに更新後一度ログインしてください。");
+        ImGui.TextWrapped("B側でDropboxの自動受取を設定し、受け取り確認を有効にしてください。キャラクター選択画面で一覧を読み込み、Aでログインすると、同じ一覧に表示されたキャラも送り元に登録されます。");
         if (!service.Running)
         {
             var peers = service.Receivers();
