@@ -364,7 +364,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
                 case Step.Saddle: CollectSaddle(); break;
                 case Step.Bell: ApproachBell(); break;
                 case Step.Retainers: CollectRetainers(); break;
-                case Step.Travel: ApproachRecipient(); break;
+                case Step.Travel: if (trialWorld != null) VerifyTrialTravel(); else ApproachRecipient(); break;
                 case Step.Prepare: PrepareTrade(); break;
                 case Step.Trading: VerifyTrade(); break;
             }
@@ -378,6 +378,12 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         VerifyCollectedBags("呼び鈴を閉じた後");
         AuditInventory("呼び鈴終了後の照合完了");
         RestoreRetainer();
+        if (trialWorld != null)
+        {
+            if (trialKey == 0) { Stop("テスト対象品はリテイナーにありませんでした"); return; }
+            Enter(Step.Travel,"1個取り出し確認済み。ワールド移動",360);
+            return;
+        }
         manifest = BagCounts(items);
         if (manifest.Count == 0)
         {
@@ -559,7 +565,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     internal void Stop(string reason = "手動停止")
     {
         if (Running) AuditInventory("停止", reason);
-        if (Running && donor.Id != 0)
+        if (Running && donor.Id != 0 && trialWorld == null)
         {
             try { SaveResume(); }
             catch (Exception ex) { Plugin.Log.Warning(ex,"Could not save delivery resume state"); reason += "（再開情報の保存失敗）"; }
@@ -569,6 +575,9 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         Status = reason;
         if (Running) Report.Add($"{donor.Name}：{reason}");
         step = Step.Idle;
+        trialWorld = null;
+        trialKey = 0;
+        trialNumeric = false;
         foreach (var cleanup in new System.Action[]{CloseDropbox, ClearReceipt, StopWalk, RestoreRetainer, StopTravel})
             try { cleanup(); } catch (Exception ex) { Plugin.Log.Warning(ex,"Delivery cleanup failed"); }
         accountLease?.Dispose(); accountLease = null;
