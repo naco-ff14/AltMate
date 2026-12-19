@@ -1,0 +1,308 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Numerics;
+using System.Text.Json;
+using Dalamud.Plugin.Services;
+using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Game.ClientState.Objects.SubKinds;
+using FFXIVClientStructs.FFXIV.Client.Game;
+using Lumina.Excel.Sheets;
+
+namespace AltMate;
+
+internal sealed unsafe partial class AccountDelivery : IDisposable
+{
+    private enum Step { Idle, Login, Saddle, Bell, Retainers, Travel, Prepare, Trading }
+    private readonly Plugin plugin;
+    private readonly Queue<SubmarineCycle.Character> donors = new();
+    private SubmarineCycle.Character donor;
+    private Step step;
+    private HashSet<uint> items = new();
+    private ulong recipient;
+    private long next, deadline;
+    private bool requested, dropOwned, lsOwned, suppressedByUs;
+    private FileStream? accountLease, recipientLease;
+    private readonly HashSet<ulong> visited = new();
+    private ulong selected;
+    private bool closing, localReady;
+    private uint travelZone;
+    private string? travelWorld;
+    private Dictionary<uint,int> manifest = new(), baseline = new();
+    private string nonce = "";
+    private static string Folder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AltMate");
+    internal string Status { get; private set; } = "待機中";
+    internal List<string> Report { get; } = new();
+    internal bool Running => step != Step.Idle;
+    internal bool ReceiveEnabled;
+    internal AccountDelivery(Plugin plugin)
+    {
+        this.plugin = plugin;
+        Plugin.Framework.Update += Update;
+    }
+    private static bool Busy(string ipc) => Plugin.PluginInterface.GetIpcSubscriber<bool>(ipc).InvokeFunc();
+    private static void Action(string ipc) => Plugin.PluginInterface.GetIpcSubscriber<object>(ipc).InvokeAction();
+    private static FileStream Lease(string name) => new(Path.Combine(Folder,name), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+
+    internal void Start(ulong to, IEnumerable<uint> selectedItems)
+    {
+        if (Running) return;
+        try
+        {
+            items = selectedItems.ToHashSet();
+            if (items.Count == 0 || items.Any(id => !Plugin.DataManager.GetExcelSheet<Item>().TryGetRow(id, out var row) || row.IsUntradable))
+                throw new InvalidOperationException("受け渡し可能なアイテムを選択してください");
+            var me = Plugin.PlayerState.ContentId;
+            var roster = SubmarineCycle.GetConfirmedCharacters(me, out var error);
+            if (error.Length != 0 || roster.Length == 0 || !roster.Any(c => c.Id == me))
+                throw new InvalidOperationException("AutoRetainerの同一アカウント名簿が取得できません。" + error);
+            if (to == 0 || roster.Any(c => c.Id == to) || !plugin.CharacterLink.Peers.Any(x => x.ContentId == to))
+                throw new InvalidOperationException("別アカウントでオンラインのBを選択してください");
+            if (Busy("Dropbox.IsBusy") || Busy("AutoRetainer.PluginState.GetMultiModeStatus") || Busy("Lifestream.IsBusy"))
+                throw new InvalidOperationException("Dropbox・AutoRetainerマルチモード・Lifestreamを待機状態にしてください");
+            Directory.CreateDirectory(Folder);
+            accountLease = Lease($"submarine-cycle-{roster[0].Account}.lock");
+            recipientLease = Lease($"trade-recipient-{to}.lock");
+            recipient = to;
+            Report.Clear();
+            donors.Clear();
+            foreach (var c in roster) donors.Enqueue(c);
+            BeginDonor();
+        }
+        catch (Exception ex) { Stop(ex.Message); }
+    }
+    private void Enter(Step value, string message, int seconds = 150)
+    {
+        step = value;
+        requested = false;
+        deadline = Environment.TickCount64 + seconds * 1000L;
+        Status = $"{donor.Name} — {message}";
+    }
+    private void BeginDonor()
+    {
+        if (donors.Count == 0) { step = Step.Idle; Stop("全対象キャラの処理完了"); return; }
+        donor = donors.Dequeue();
+        pendingKey = 0;
+        visited.Clear();
+        selected = 0;
+        closing = false;
+        manifest.Clear();
+        baseline.Clear();
+        travelZone = 0;
+        travelWorld = null;
+        Enter(Step.Login,"キャラクター切替待ち",300);
+    }
+    private void Update(IFramework framework)
+    {
+        var now = Environment.TickCount64;
+        if ((!ReceiveEnabled && !Running) || now < next) return;
+        next = now + (queueScan != null ? 100 : 500);
+        try
+        {
+            localReady = Plugin.ClientState.IsLoggedIn && Plugin.PlayerState.IsLoaded &&
+                Plugin.ObjectTable.LocalPlayer != null && !Plugin.Condition.Any(ConditionFlag.BetweenAreas, ConditionFlag.BetweenAreas51);
+            if (ReceiveEnabled && localReady) UpdateReceipt();
+            if (!Running) return;
+            if (now > deadline) throw new InvalidOperationException(Status + "：時間切れ");
+            if (!localReady) return;
+            if (Plugin.Condition.Any(ConditionFlag.InCombat, ConditionFlag.Unconscious, ConditionFlag.BoundByDuty))
+                throw new InvalidOperationException("戦闘中・戦闘不能・コンテンツ中のため停止");
+            if (step == Step.Login)
+            {
+                if (Plugin.PlayerState.ContentId == donor.Id) Enter(Step.Saddle,"チョコボかばんから回収");
+                else if (!requested && !Busy("AutoRetainer.PluginState.IsBusy"))
+                {
+                    if (!Plugin.CommandManager.ProcessCommand($"/autoretainer relog {donor.Name}")) throw new InvalidOperationException("キャラ切替失敗");
+                    requested = true;
+                }
+                return;
+            }
+            if (Plugin.PlayerState.ContentId != donor.Id) throw new InvalidOperationException("処理中にキャラが変わりました");
+            switch (step)
+            {
+                case Step.Saddle: CollectSaddle(); break;
+                case Step.Bell: ApproachBell(); break;
+                case Step.Retainers: CollectRetainers(); break;
+                case Step.Travel: ApproachRecipient(); break;
+                case Step.Prepare: PrepareTrade(); break;
+                case Step.Trading: VerifyTrade(); break;
+            }
+        }
+        catch (Exception ex) { Stop(ex.Message); }
+    }
+
+    private void Collected()
+    {
+        RestoreRetainer();
+        manifest = BagCounts(items);
+        if (manifest.Count == 0)
+        {
+            Report.Add(donor.Name + "：対象品なし");
+            BeginDonor();
+            return;
+        }
+        Enter(Step.Travel,"Bの現在地へ移動",360);
+    }
+    private IPlayerCharacter? TargetB()
+    {
+        var peer = plugin.CharacterLink.Peers.FirstOrDefault(x => x.ContentId == recipient);
+        if (peer == null || peer.TerritoryType != Plugin.ClientState.TerritoryType ||
+            peer.WorldName != Plugin.PlayerState.CurrentWorld.Value.Name.ToString()) return null;
+        return Plugin.ObjectTable.PlayerObjects.OfType<IPlayerCharacter>().FirstOrDefault(x => x.GameObjectId == peer.PlayerObjectId &&
+            x.Name.TextValue == peer.CharacterName && x.IsTargetable);
+    }
+    private void ApproachRecipient()
+    {
+        if (Busy("Lifestream.IsBusy")) return;
+        lsOwned = false;
+        var b = plugin.CharacterLink.Peers.FirstOrDefault(x => x.ContentId == recipient);
+        if (b == null) { Status = $"{donor.Name} — Bのオンライン情報待ち"; return; }
+        if (b.WorldName != Plugin.PlayerState.CurrentWorld.Value.Name.ToString())
+        {
+            if (travelWorld == b.WorldName) return;
+            if (!Plugin.PluginInterface.GetIpcSubscriber<string,bool>("Lifestream.ChangeWorld").InvokeFunc(b.WorldName))
+                throw new InvalidOperationException("Bのワールドへ移動できません");
+            travelWorld = b.WorldName;
+            lsOwned = true;
+            return;
+        }
+        if (b.TerritoryType != Plugin.ClientState.TerritoryType)
+        {
+            if (travelZone == b.TerritoryType) return;
+            TeleportTo(b.TerritoryType);
+            travelZone = b.TerritoryType;
+            return;
+        }
+        var target = TargetB();
+        var destination = target?.Position ?? new Vector3(b.X,b.Y,b.Z);
+        if (!Walk(destination,2.5f) || target == null) return;
+        nonce = Guid.NewGuid().ToString("N");
+        WriteAtomic(RequestPath(recipient),new ReceiptRequest(nonce, donor.Id, recipient, items.ToArray(), DateTime.UtcNow));
+        Enter(Step.Prepare,"B側の受取準備を確認");
+    }
+    private void TeleportTo(uint territory)
+    {
+        foreach (var a in Plugin.DataManager.GetExcelSheet<Aetheryte>().Where(a => a.IsAetheryte && a.Territory.RowId == territory))
+        {
+            if (!Plugin.PluginInterface.GetIpcSubscriber<uint,byte,bool>("Lifestream.Teleport").InvokeFunc(a.RowId,0)) continue;
+            lsOwned = true;
+            return;
+        }
+        throw new InvalidOperationException("目的地に直接テレポできません。到達可能なエーテライトのあるエリアで待ち合わせてください");
+    }
+    private sealed record ReceiptRequest(string Nonce, ulong From, ulong To, uint[] Items, DateTime Created);
+    private sealed record Receipt(string Nonce, Dictionary<uint,int> Counts, DateTime Seen);
+    private static string RequestPath(ulong id) => Path.Combine(Folder,$"delivery-{id}.request");
+    private static string ReceiptPath(ulong id) => Path.Combine(Folder,$"delivery-{id}.receipt");
+    private static void WriteAtomic<T>(string path,T value)
+    {
+        var tmp = path + "." + Environment.ProcessId + ".tmp";
+        File.WriteAllText(tmp,JsonSerializer.Serialize(value));
+        File.Move(tmp,path,true);
+    }
+    private static T? Read<T>(string path) where T:class
+    {
+        try { return File.Exists(path) ? JsonSerializer.Deserialize<T>(File.ReadAllText(path)) : null; }
+        catch (IOException) { return null; }
+    }
+    private void UpdateReceipt()
+    {
+        var id = Plugin.PlayerState.ContentId;
+        var req = Read<ReceiptRequest>(RequestPath(id));
+        if (req == null || req.To != id || DateTime.UtcNow - req.Created > TimeSpan.FromMinutes(15) ||
+            !plugin.CharacterLink.Peers.Any(x=>x.ContentId == req.From && x.TerritoryType == Plugin.ClientState.TerritoryType)) return;
+        if (!BagReady()) return;
+        WriteAtomic(ReceiptPath(id),new Receipt(req.Nonce,BagCounts(req.Items.ToHashSet()),DateTime.UtcNow));
+    }
+    private Receipt? CurrentReceipt()
+    {
+        var receipt = Read<Receipt>(ReceiptPath(recipient));
+        return receipt?.Nonce == nonce && DateTime.UtcNow - receipt.Seen < TimeSpan.FromSeconds(4) ? receipt : null;
+    }
+    private bool IsClose(IPlayerCharacter? b) => b != null && Vector3.Distance(b.Position,Plugin.ObjectTable.LocalPlayer!.Position) < 4f;
+    private void PrepareTrade()
+    {
+        var b = TargetB();
+        if (!IsClose(b)) throw new InvalidOperationException("Bがトレード範囲外です");
+        var receipt = CurrentReceipt();
+        if (receipt == null) return;
+        if (Busy("Dropbox.IsBusy")) throw new InvalidOperationException("Dropboxは使用中です");
+        var live = BagCounts(items);
+        if (manifest.Count != live.Count || manifest.Any(p=>live.GetValueOrDefault(p.Key)!=p.Value))
+            throw new InvalidOperationException("回収後に所持数が変わりました");
+        if (!CheckEmptyQueue()) return;
+        baseline = receipt.Counts;
+        Plugin.TargetManager.Target = b;
+        Plugin.TargetManager.FocusTarget = b;
+        if (Plugin.TargetManager.FocusTarget?.GameObjectId != b!.GameObjectId) throw new InvalidOperationException("Bをフォーカスできません");
+        dropOwned = true;
+        foreach (var (key,count) in manifest) SetQuantity(key,count);
+        Action("Dropbox.BeginTradingQueue");
+        Enter(Step.Trading,"Dropboxで取引中。双方の所持数を照合",600);
+    }
+    private void VerifyTrade()
+    {
+        var busy = Busy("Dropbox.IsBusy");
+        var b = TargetB();
+        if (!IsClose(b) || Plugin.TargetManager.FocusTarget?.GameObjectId != b!.GameObjectId)
+            throw new InvalidOperationException("取引相手の確認に失敗");
+        if (busy) return;
+        var receipt = CurrentReceipt();
+        if (receipt == null || !BagReady()) return;
+        var left = BagCounts(items);
+        if (manifest.All(p=>left.GetValueOrDefault(p.Key)==0 &&
+            receipt.Counts.GetValueOrDefault(p.Key)-baseline.GetValueOrDefault(p.Key)==p.Value))
+        {
+            CloseDropbox();
+            ClearReceipt();
+            Report.Add($"{donor.Name}：Bへ {manifest.Values.Sum()}個 受け渡し完了");
+            BeginDonor();
+        }
+        else Status = $"{donor.Name} — 受け渡し確認待ち（Aの残り {left.Values.Sum()}個）";
+    }
+    private const uint Hq = 1_000_000;
+    private static void SetQuantity(uint key,int count) => Plugin.PluginInterface
+        .GetIpcSubscriber<uint,bool,int,object>("Dropbox.SetItemQuantity").InvokeAction(key % Hq,key >= Hq,count);
+    private void CloseDropbox()
+    {
+        if (!dropOwned) return;
+        if (Busy("Dropbox.IsBusy")) Action("Dropbox.Stop");
+        foreach (var key in manifest.Keys) SetQuantity(key,0);
+        dropOwned = false;
+    }
+    private void ClearReceipt()
+    {
+        if (nonce.Length != 0 && Read<ReceiptRequest>(RequestPath(recipient))?.Nonce == nonce)
+            File.Delete(RequestPath(recipient));
+        nonce = "";
+    }
+    private void RestoreRetainer()
+    {
+        if (!suppressedByUs) return;
+        Plugin.PluginInterface.GetIpcSubscriber<bool,object>("AutoRetainer.SetSuppressed").InvokeAction(false);
+        suppressedByUs = false;
+    }
+    internal void Stop(string reason = "手動停止")
+    {
+        queueScan?.Dispose();
+        queueScan = null;
+        Status = reason;
+        if (Running) Report.Add($"{donor.Name}：{reason}");
+        step = Step.Idle;
+        foreach (var cleanup in new System.Action[]{CloseDropbox, ClearReceipt, StopWalk, RestoreRetainer, StopTravel})
+            try { cleanup(); } catch (Exception ex) { Plugin.Log.Warning(ex,"Delivery cleanup failed"); }
+        accountLease?.Dispose(); accountLease = null;
+        recipientLease?.Dispose(); recipientLease = null;
+    }
+    private void StopTravel()
+    {
+        if (lsOwned && Busy("Lifestream.IsBusy")) Action("Lifestream.Abort");
+        lsOwned = false;
+    }
+    public void Dispose()
+    {
+        Plugin.Framework.Update -= Update;
+        Stop();
+    }
+}
