@@ -136,7 +136,18 @@ internal sealed unsafe partial class AccountDelivery
                 if (prompt != null && prompt->NodeText.ToString().Trim() is "タイトル画面に戻りますか？" or "タイトル画面に戻りますか?" or "Return to the title screen?")
                     confirm->FireCallbackInt(0);
             }
-            else if (menu != null) menu->FireCloseCallback();
+            else if (SubmarineCycle.ReadyAddon("SelectOk") == null)
+            {
+                var back = SubmarineCycle.ReadyAddon("_CharaSelectReturn");
+                var agent = AgentLobby.Instance();
+                if (back == null || agent == null || agent->TemporaryLocked) return;
+                var button = back->GetComponentButtonById(4);
+                if (button == null || !button->IsEnabled || button->AtkComponentBase.OwnerNode == null) return;
+                var click = button->AtkComponentBase.OwnerNode->AtkResNode.AtkEventManager.Event;
+                if (click == null) return;
+                back->ReceiveEvent(click->State.EventType, (int)click->Param, click);
+                nextDiscoveryTick = now + 2000;
+            }
             return;
         }
         var lobby = AgentLobby.Instance();
