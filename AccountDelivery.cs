@@ -109,6 +109,17 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         Plugin.Framework.Update += Update;
     }
     private static bool Busy(string ipc) => Plugin.PluginInterface.GetIpcSubscriber<bool>(ipc).InvokeFunc();
+    private static bool AutoRetainerLoaded => Plugin.PluginInterface.InstalledPlugins.Any(
+        p => p.InternalName == "AutoRetainer" && p.IsLoaded);
+
+    private static bool AutoRetainerState(string method)
+    {
+        var ipc = Plugin.PluginInterface.GetIpcSubscriber<bool>("AutoRetainer.PluginState." + method);
+        if (ipc.HasFunction) return ipc.InvokeFunc();
+        if (!AutoRetainerLoaded) return false;
+        throw new InvalidOperationException($"AutoRetainerは有効ですが、状態確認（{method}）を利用できません。AutoRetainerの読み込み完了後に再開するか、現在のキャラだけで操作する場合はAutoRetainerを無効にしてください。");
+    }
+
     private static void Action(string ipc) => Plugin.PluginInterface.GetIpcSubscriber<object>(ipc).InvokeAction();
     private static FileStream Lease(string name) => new(Path.Combine(Folder,name), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 
@@ -172,7 +183,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
                 throw new InvalidOperationException("同じゲームアカウントのキャラは同時に受け渡しできません");
             var roster = DeliveryRoster(me,to);
             if (!Receivers().Any(x=>x.ContentId == to)) throw new InvalidOperationException("選択したBの受取待機が確認できません");
-            if (Busy("Dropbox.IsBusy") || Busy("AutoRetainer.PluginState.GetMultiModeStatus") || Busy("Lifestream.IsBusy"))
+            if (Busy("Dropbox.IsBusy") || AutoRetainerState("GetMultiModeStatus") || Busy("Lifestream.IsBusy"))
                 throw new InvalidOperationException("Dropbox・AutoRetainerマルチモード・Lifestreamを待機状態にしてください");
             Directory.CreateDirectory(Folder);
             accountLease = Lease($"automation-account-{senderAccount}.lock");
@@ -238,7 +249,11 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
                     if (actual != senderAccount) throw new InvalidOperationException("送り元の所属が変わったため回収を停止しました");
                     Enter(Step.Saddle,"チョコボかばんから回収");
                 }
-                else if (!requested && !Busy("AutoRetainer.PluginState.IsBusy"))
+                else if (!AutoRetainerLoaded)
+                {
+                    Status = $"{donor.Name} — AutoRetainerが無効のため手動ログイン待ち";
+                }
+                else if (!requested && !AutoRetainerState("IsBusy"))
                 {
                     if (!Plugin.CommandManager.ProcessCommand($"/autoretainer relog {donor.Name}")) throw new InvalidOperationException("キャラ切替失敗");
                     requested = true;
