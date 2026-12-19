@@ -90,6 +90,8 @@ public sealed partial class MainWindow
         ImGui.TreePop();
     }
 
+    private long rosterPreviewAt;
+    private string rosterPreviewKey = "";
     private void DrawAccountDelivery()
     {
         if (!ImGui.CollapsingHeader("アカウント内アイテム受け渡し")) return;
@@ -97,7 +99,11 @@ public sealed partial class MainWindow
         var receive = service.ReceiveEnabled;
         if (ImGui.Checkbox("Bとして受け取りを確認する",ref receive)) service.ReceiveEnabled = receive;
         ImGui.TextWrapped("B側でDropboxの自動受取を設定し、受け取り確認を有効にしてください。キャラクター選択画面で一覧を読み込み、Aでログインすると、同じ一覧に表示されたキャラも送り元に登録されます。");
-        if (!service.Running)
+        if (service.DiscoveryActive)
+        {
+            if (ImGui.Button("名簿確認を停止")) service.FinishDiscovery("名簿確認を停止しました");
+        }
+        else if (!service.Running)
         {
             var peers = service.Receivers();
             if (peers.Length == 0) ImGui.TextWrapped("受取待機中のBが見つかりません。両側を同じ版に更新し、B側で受取確認をオンにしてください。");
@@ -122,7 +128,20 @@ public sealed partial class MainWindow
             foreach (var item in deliveryItems.ToArray())
                 if (ImGui.SmallButton($"解除：{item.Value}##{item.Key}")) deliveryItems.Remove(item.Key);
             DrawDeliveryStock(service);
-            if (ImGui.Button("回収・受け渡し開始")) service.Start(deliveryTarget,deliveryItems.Keys);
+            var previewKey = $"{Plugin.PlayerState.ContentId}/{deliveryTarget}/{plugin.ItemInventory.Revision}/" + string.Join(",",deliveryItems.Keys);
+            if (previewKey != rosterPreviewKey || Environment.TickCount64 >= rosterPreviewAt)
+            {
+                service.Preview(deliveryTarget,deliveryItems.Keys);
+                rosterPreviewKey = previewKey;
+                rosterPreviewAt = Environment.TickCount64 + 5000;
+            }
+            var names = service.PreviewNames.ToArray();
+            ImGui.TextWrapped($"対象 {names.Length} キャラ（保存済み在庫あり）");
+            foreach (var name in names) ImGui.TextUnformatted(name);
+            if (deliveryItems.Count > 0 && ImGui.Button("別DCを含む名簿を更新（ログアウトします）"))
+                service.Discover(deliveryItems.Keys);
+            if (names.Length > 0 && !service.DiscoveryActive && ImGui.Button("回収・受け渡し開始"))
+                service.Start(deliveryTarget,deliveryItems.Keys);
         }
         else if (ImGui.Button("受け渡し停止")) service.Stop();
         ImGui.TextWrapped(service.Status);
