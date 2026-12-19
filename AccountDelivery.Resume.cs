@@ -50,6 +50,12 @@ internal sealed unsafe partial class AccountDelivery
                 throw new InvalidOperationException("停止した送り元でログインしてください");
             if (!Receivers().Any(p=>p.ContentId == data.Recipient))
                 throw new InvalidOperationException("前回の受取キャラBを受け取り待機にしてください");
+            if (data.Phase is Step.Travel or Step.Prepare)
+            {
+                if (!BagReady()) throw new InvalidOperationException("再開前に所持品の読み込みを待ってください");
+                if (!BagCounts(data.Items.ToHashSet()).OrderBy(p=>p.Key).SequenceEqual(data.Manifest.OrderBy(p=>p.Key)))
+                    throw new InvalidOperationException("停止前に回収した数量と一致しないため再開を中止しました。前回の記録は保持されています");
+            }
             if (Busy("Dropbox.IsBusy") || AutoRetainerState("GetMultiModeStatus") || Busy("Lifestream.IsBusy"))
                 throw new InvalidOperationException("移動・トレードの終了を待って再開してください");
             accountLease = Lease($"automation-account-{data.Account}.lock");
@@ -73,10 +79,10 @@ internal sealed unsafe partial class AccountDelivery
                 WriteAtomic(RequestPath(recipient),new ReceiptRequest(nonce,me,Plugin.ObjectTable.LocalPlayer!.GameObjectId,recipient,items.ToArray(),DateTime.UtcNow));
                 Enter(Step.Trading,"停止前の取引結果を照合",600);
             }
-            else if ((data.Phase is Step.Travel or Step.Prepare) && BagReady() &&
-                BagCounts(items).OrderBy(p=>p.Key).SequenceEqual(data.Manifest.OrderBy(p=>p.Key)))
+            else if (data.Phase is Step.Travel or Step.Prepare)
             {
                 manifest = data.Manifest;
+                confirmedBags = new(manifest);
                 Enter(Step.Travel,"回収済みの所持品でBへの移動を再開",360);
             }
         }
