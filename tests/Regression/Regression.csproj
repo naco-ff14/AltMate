@@ -6,6 +6,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../AltMate.SyncContracts/SyncEnvelope.cs" Link="SyncEnvelope.cs" />
+    <Compile Include="../../LinkedCharacterState.cs" Link="LinkedCharacterState.cs" />
+    <Compile Include="../../PluginJson.cs" Link="PluginJson.cs" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+    <Compile Include="../../SalePreview.cs" Link="SalePreview.cs" />
     <Compile Include="../../MovementActionSync.cs" Link="MovementActionSync.cs" />
     <Compile Include="../../DeepDungeonPullGate.cs" Link="DeepDungeonPullGate.cs" />
     <Compile Include="../../HousingPurchaseTypes.cs" Link="HousingPurchaseTypes.cs" />

@@ -7,6 +7,8 @@ namespace AltMate;
 
 public sealed partial class MainWindow
 {
+    private SalePreview? salePreview;
+    private string salePreviewError = "";
     private string submarineSaleSearch = "";
     private (uint Id, string Name)[] submarineSaleMatches = [];
     private SubmarineCycle.Character[] submarineConfirmedCharacters = [];
@@ -49,17 +51,33 @@ public sealed partial class MainWindow
             ImGui.SameLine();
             ImGui.BeginDisabled(currentId == 0 || config.SubmarineCycleSellItems.Count == 0);
             if (ImGui.Button(Loc.L("売却だけ実行", "Sell only")))
+            {
+                salePreview = null;
+                salePreviewError = "";
+                try { salePreview = cycle.PreviewSale(); }
+                catch (Exception ex) { salePreviewError = ex.Message; }
                 ImGui.OpenPopup("##subcycle-sell-only-confirm");
+            }
             ImGui.EndDisabled();
             if (ImGui.BeginPopup("##subcycle-sell-only-confirm"))
             {
                 ImGui.TextWrapped(Loc.L(
                     "地下工房のリテイナーベルで、現在のキャラの所持品にあるリスト登録品をHQ・NQともに売却します。周回前から持っていた分も対象です。",
                     "Sell listed items from the current character’s bags through the workshop summoning bell. This includes both HQ and NQ and items already in your bags before the cycle."));
-                if (ImGui.Button(Loc.L("売却する", "Sell items")))
+                var preview = salePreview;
+                if (preview == null) ImGui.TextWrapped(salePreviewError);
+                else if (preview.Owner != currentId) ImGui.TextWrapped(Loc.L("キャラが変わりました。", "Character changed."));
+                else
+                {
+                    if (ImGui.BeginChild("##sale-preview", new Vector2(0, 160)))
+                        foreach (var line in preview.Items)
+                            ImGui.TextUnformatted($"{line.Name}{(line.Hq ? "" : " NQ")} × {line.Quantity}");
+                    ImGui.EndChild();
+                }
+                if (preview != null && preview.Owner == currentId && ImGui.Button(Loc.L("売却する", "Sell items")))
                 {
                     ImGui.CloseCurrentPopup();
-                    Plugin.Framework.RunOnFrameworkThread(() => cycle.StartSaleOnly(currentId));
+                    Plugin.Framework.RunOnFrameworkThread(() => cycle.StartSaleOnly(preview));
                 }
                 ImGui.SameLine();
                 if (ImGui.Button(Loc.L("キャンセル", "Cancel")))
@@ -67,6 +85,7 @@ public sealed partial class MainWindow
                 ImGui.EndPopup();
             }
         }
+        if (cycle.RestorePending) ImGui.TextWrapped(Loc.L("AutoRetainerの復元を再試行中です。", "Retrying AutoRetainer restore."));
         if (cycle.Status.Length > 0) ImGui.TextWrapped(cycle.Status);
         ImGui.TextWrapped(Loc.L(
             "青燐水バレル・魔導機械修理材は、各キャラの所持品でどちらかが100個未満なら一時停止します。",

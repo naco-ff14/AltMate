@@ -236,6 +236,29 @@ await File.WriteAllTextAsync(input, Source(500));
     observer.Dispose(); await observer.Completion;
     controller.Dispose(); await controller.Completion;
 }
+foreach (var replaced in new[] { false, true })
+{
+    var saved = new SecureStore(Path.Combine(root,"plugin-cancel-" + replaced)); var clock=new AdjustableClock();
+    var fake = new FakeHandler { Handle = _=>Task.FromResult(Json(new {Code="ABCDEF123456",ExpiresAt=DateTimeOffset.UtcNow.AddMinutes(10)})) };
+    using var controller=new WebSyncController(false,saved.DirectoryPath,input,new HttpClient(fake),clock);
+    await WaitFor(()=>controller.Status.Phase==WebSyncPhase.Disabled);
+    Check(controller.BeginPluginPairing("https://test.supabase.co"),"Issue rejected.");
+    await WaitFor(()=>controller.Status.PairingCode.Length>0 && !controller.Status.Busy);
+    Check(!controller.Forget(), "Pending pairing must not accept destructive forget.");
+    var other = new PluginPairingSession("https://test.supabase.co", "other", "OTHER", clock.GetUtcNow().AddMinutes(5));
+    if (replaced)
+    {
+        saved.Save("identity", new DeviceIdentity("https://test.supabase.co", id, token, hmac));
+        saved.Save("pair-request", other);
+    }
+    saved.Save("preview", "retain");
+    Check(controller.CancelPairing(), "Cancel rejected.");
+    await WaitFor(()=>controller.Status.PairingCode=="");
+    Check(saved.Load<string>("preview")=="retain" && saved.Exists("identity")==replaced, "Cancel erased shared registration data.");
+    Check(replaced ? saved.Load<PluginPairingSession>("pair-request")==other : !saved.Exists("pair-request"),
+        "Cancel must remove only the matching request.");
+    controller.Dispose(); await controller.Completion;
+}
 {
     var saved = new SecureStore(Path.Combine(root,"plugin-pair-expiry")); var clock=new AdjustableClock();
     var fake = new FakeHandler { Handle = _=>Task.FromResult(Json(new {Code="ABCDEF123456",ExpiresAt=DateTimeOffset.UtcNow.AddMinutes(10)})) };

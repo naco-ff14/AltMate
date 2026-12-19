@@ -1,6 +1,6 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>1.62.87</Version>
+    <Version>1.62.88</Version>
     <AssemblyName>AltMate</AssemblyName>
     <RootNamespace>AltMate</RootNamespace>
     <Description>Multi-character linking, housing, animation, and gil management for FFXIV.</Description>
@@ -9,6 +9,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <Compile Remove="tests/**/*.cs" />
     <Compile Remove="AltMate.SyncAgent/**/*.cs;AltMate.SyncContracts/**/*.cs" />
     <!-- Share the tested transport/exporter without embedding the console entry point. -->
@@ -19,7 +20,8 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="NoireLib" Version="2.0.0.0" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.16" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
     <PackageReference Include="Penumbra.Api" Version="5.15.1" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.14" />
   </ItemGroup>

@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
@@ -112,48 +111,53 @@ internal sealed class ItemInventoryDatabase : IDisposable
 
     private async Task WriterLoopAsync()
     {
+        // Keep failed writes ahead of new scans, even when reopening SQLite.
+        var pending = new Dictionary<SnapshotKey, SnapshotWrite>();
+        var token = cancellation.Token;
+        var retryMs = 500;
         try
         {
-            using var connection = OpenConnection();
-            var dataVersion = ReadDataVersion(connection);
-            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
-            while (await timer.WaitForNextTickAsync(cancellation.Token).ConfigureAwait(false))
+            while (!token.IsCancellationRequested)
             {
-                var pending = new Dictionary<SnapshotKey, SnapshotWrite>();
-                while (writes.Reader.TryRead(out var write)) pending[write.Key] = write;
-                if (pending.Count > 0)
+                try
                 {
-                    try { PersistBatch(connection, pending.Values); }
-                    catch (Exception exception)
+                    using var connection = OpenConnection();
+                    long? dataVersion = null;
+                    using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
+                    do
                     {
-                        Plugin.Log.Warning(exception, "アイテム管理DBへの一括保存を再試行します。");
-                        foreach (var write in pending.Values) writes.Writer.TryWrite(write);
-                        await Task.Delay(500, cancellation.Token).ConfigureAwait(false);
-                        continue;
-                    }
+                        while (writes.Reader.TryRead(out var write)) pending[write.Key] = write;
+                        if (pending.Count > 0)
+                        {
+                            PersistBatch(connection, pending.Values);
+                            pending.Clear();
+                        }
+                        if (writes.Reader.Completion.IsCompleted) return;
+                        if (!writes.Reader.TryPeek(out _))
+                        {
+                            var currentVersion = ReadDataVersion(connection);
+                            if (currentVersion != dataVersion)
+                            {
+                                var expectedRevision = Revision;
+                                if (TryReplaceCache(LoadAll(connection), expectedRevision))
+                                    dataVersion = currentVersion;
+                            }
+                        }
+                        retryMs = 500;
+                    } while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false));
                 }
-
-                // Do not replace the memory cache while a newer local snapshot is still queued.
-                if (!writes.Reader.TryPeek(out _))
+                catch (Exception exception) when (!token.IsCancellationRequested)
                 {
-                    var currentVersion = ReadDataVersion(connection);
-                    if (currentVersion != dataVersion)
-                    {
-                        var expectedRevision = Revision;
-                        var loadedRows = LoadAll(connection);
-                        // A local scan may have changed the cache while SQLite was being read.
-                        // In that case keep the local state and retry this data version next loop.
-                        if (TryReplaceCache(loadedRows, expectedRevision))
-                            dataVersion = currentVersion;
-                    }
+                    Plugin.Log.Warning(exception, "アイテム管理DBの処理を再試行します。");
+                    await Task.Delay(retryMs, token).ConfigureAwait(false);
+                    retryMs = Math.Min(4000, retryMs * 2);
                 }
-                if (writes.Reader.Completion.IsCompleted && pending.Count == 0) break;
             }
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception exception)
         {
-            Plugin.Log.Warning(exception, "アイテム管理DBのバックグラウンド処理に失敗しました。");
+            Plugin.Log.Warning(exception, "アイテム管理DBの終了処理に失敗しました。");
         }
     }
 
@@ -165,11 +169,20 @@ internal sealed class ItemInventoryDatabase : IDisposable
             // connections directly so a pool timer cannot close them after plugin unload.
             DataSource = path, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false,
         }.ToString());
-        connection.Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = "PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;";
-        command.ExecuteNonQuery();
-        return connection;
+        try
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;";
+            command.ExecuteNonQuery();
+            return connection;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+
     }
 
     private static void InitializeSchema(SqliteConnection connection)
@@ -311,7 +324,7 @@ internal sealed class ItemInventoryDatabase : IDisposable
             !File.Exists(legacyJsonPath)) return;
         try
         {
-            var rows = JsonSerializer.Deserialize<List<StoredItemRecord>>(File.ReadAllText(legacyJsonPath)) ?? new();
+            var rows = PluginJson.Deserialize<List<StoredItemRecord>>(File.ReadAllText(legacyJsonPath)) ?? new();
             var grouped = rows.GroupBy(x => new SnapshotKey(x.OwnerKey, x.StorageKind, x.StorageKey));
             PersistBatch(connection, grouped.Select(x => new SnapshotWrite(x.Key, x.ToArray())));
             File.Move(legacyJsonPath, legacyJsonPath + ".migrated", true);
@@ -346,6 +359,7 @@ internal sealed class ItemInventoryDatabase : IDisposable
         writes.Writer.TryComplete();
         if (!worker.Wait(TimeSpan.FromSeconds(3)))
         {
+            Plugin.Log.Warning(new TimeoutException(), "アイテム管理DBの終了待ちがタイムアウトしました。未保存の変更が残っている可能性があります。");
             cancellation.Cancel();
             try { worker.Wait(TimeSpan.FromSeconds(1)); } catch { }
         }

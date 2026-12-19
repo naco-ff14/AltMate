@@ -67,7 +67,8 @@ try
         case "preview":
             // Generate a local-only secret if not paired; never send this preview manually.
             var secret = store.Exists("identity") ? Convert.FromHexString(store.Load<DeviceIdentity>("identity").HmacKey) : RandomNumberGenerator.GetBytes(32);
-            using (var doc = JsonDocument.Parse(await File.ReadAllTextAsync(input, cancel.Token)))
+            using (var doc = SyncContract.TryParseSharedDocument(await File.ReadAllTextAsync(input, cancel.Token))
+                ?? throw new JsonException("Invalid shared configuration envelope."))
             {
                 var preview = Exporter.Build(doc.RootElement, Guid.Empty, secret);
                 store.Save("preview", preview);

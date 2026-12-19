@@ -31,6 +31,21 @@ internal static class FollowRegression
         var justPastWaypoint = new Vector3(4, 0, 12.5f);
         Check(trail.TryGetTarget(justPastWaypoint, 2, out var hold, out _) && hold == justPastWaypoint,
             "passing the spacing waypoint never sends the follower backward");
+        var slope = new DutyFollowTrail();
+        slope.Observe(Vector3.Zero, 0);
+        slope.Observe(new(0, .4f, 2), 100);
+        slope.Observe(new(0, .4f, 5), 200);
+        Check(slope.TryGetTarget(new(0, 0, 1.8f), 1, out var uphill, out _) && uphill.Z > 3,
+            "a small vertical step does not stall horizontal movement");
+        var passed = new Vector3(0, .4f, 4.8f);
+        Check(slope.TryGetTarget(passed, 2, out var stopped, out _) && stopped == passed,
+            "overshooting the spacing cutoff by more than one unit holds position");
+        var stairs = new DutyFollowTrail();
+        stairs.Observe(Vector3.Zero, 0);
+        stairs.Observe(new(0, 3, 2), 100);
+        stairs.Observe(new(4, 3, 2), 200);
+        Check(stairs.TryGetTarget(new(0, 0, 2), 1, out var lower, out _) && lower.X == 0,
+            "another floor cannot advance the corner");
         var fullTrail = new DutyFollowTrail();
         for (var i = 0; i < 384; i++)
             fullTrail.Observe(new Vector3(i, 0, 0), i);
@@ -45,6 +60,9 @@ internal static class FollowRegression
         farFromTrail.Observe(new Vector3(0, 0, 8), 1000);
         Check(!farFromTrail.TryGetTarget(new Vector3(37.4f, 0, 7), 4, out _, out _),
             "projection beyond the spacing cutoff cannot stop a distant follower");
+        for (var i = 385; i <= 1536; i++) fullTrail.Observe(new(i, 0, 0), i);
+        Check(fullTrail.TryGetTarget(new(1534, 0, 0), 1, out var wrapped, out _) && wrapped.X == 1535,
+            "trail remains ordered across multiple buffer wraps");
         trail.Observe(new Vector3(100, 0, 100), 1300);
         Check(!trail.TryGetTarget(corner, 2, out _, out _), "a teleport breaks the old trail");
         var catchingUp = new FollowController();

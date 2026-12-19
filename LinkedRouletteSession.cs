@@ -8,6 +8,12 @@ internal enum LinkedRoulettePhase { Idle, Waiting, Matching, Arriving, Running, 
 
 internal sealed class LinkedRouletteSession
 {
+    internal static bool FollowerConfigured(bool follow, bool combat, bool commence) =>
+        follow && combat && commence;
+
+    internal static bool QueueChanged(bool observed, bool active, bool matches, bool hasQueueId) =>
+        active ? !matches && (observed || hasQueueId) : observed;
+
     internal const int MaxRuns = 20;
     internal LinkedRoulettePhase Phase { get; private set; }
     internal bool Active => Phase != LinkedRoulettePhase.Idle;

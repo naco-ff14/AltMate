@@ -197,11 +197,7 @@ internal sealed unsafe class CustomDeliveryService : IDisposable
         {
             foreach (var currency in new[] { PurpleCurrencyId(settings.JobType), OrangeCurrencyId(settings.JobType) })
             {
-                var configuredId = currency == PurpleCurrencyId(settings.JobType)
-                    ? settings.PurpleExchangeItemId
-                    : settings.OrangeExchangeItemId;
-                if (configuredId == 0 && settings.ExchangeItemId != 0)
-                    configuredId = settings.ExchangeItemId;
+                var configuredId = settings.ResolveExchangeItemId(currency == PurpleCurrencyId(settings.JobType));
                 var exchange = exchangeItems.FirstOrDefault(item => item.ItemId == configuredId &&
                     item.CurrencyItemId == currency);
                 if (exchange is not null)

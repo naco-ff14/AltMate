@@ -25,10 +25,17 @@ public sealed partial class CharacterLinkCoordinator
         }
 
         var inCombat = leader.InCombat || Plugin.Condition[ConditionFlag.InCombat];
-        var leaderObject = Plugin.ObjectTable.PlayerObjects.FirstOrDefault(player =>
-            player.GameObjectId == leader.PlayerObjectId);
-        if (leaderObject is not null || inCombat)
-            dutyFollowTrail.Observe(leaderObject?.Position ?? default, Environment.TickCount64, inCombat);
+        if (inCombat)
+        {
+            dutyFollowTrail.Reset();
+            return;
+        }
+        foreach (var player in Plugin.ObjectTable.PlayerObjects)
+        {
+            if (player.GameObjectId != leader.PlayerObjectId) continue;
+            dutyFollowTrail.Observe(player.Position, Environment.TickCount64);
+            break;
+        }
     }
     private CombatAutomationPlan ResolveCombatPlan() => CombatAutomationPlan.Resolve(
         plugin.Configuration.UseBossModReborn, IsPluginLoaded("BossModReborn"), plugin.Configuration.BossModRole,

@@ -31,7 +31,8 @@ internal sealed class WebSyncController : IDisposable
     private FileStream? lease;
     private (string Url, string Code)? pairing;
     private string? beginPairingUrl;
-    private PluginPairingSession? pluginPairing;
+    private volatile PluginPairingSession? pluginPairing;
+    private PluginPairingSession? cancelRequest;
     private DateTimeOffset pollAt;
     private bool forget;
     private bool blocked;
@@ -96,11 +97,23 @@ internal sealed class WebSyncController : IDisposable
         }
         Signal(); return true;
     }
+    internal bool CancelPairing()
+    {
+        lock (gate)
+        {
+            var current = pluginPairing;
+            if (disposed || Enabled || Status.Busy || current is null || current.Code.Length == 0 ||
+                current.Code != Status.PairingCode || forget) return false;
+            cancelRequest = current;
+        }
+        Signal(); return true;
+    }
+
     internal bool Forget()
     {
         lock (gate)
         {
-            if (disposed || Enabled || Status.Busy || pairing.HasValue) return false;
+            if (disposed || Enabled || Status.Busy || pairing.HasValue || pluginPairing != null || cancelRequest != null || beginPairingUrl != null) return false;
             forget = true;
         }
         Signal(); return true;
@@ -137,7 +150,7 @@ internal sealed class WebSyncController : IDisposable
             {
                 try { await Step(); }
                 catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { break; }
-                catch (OperationCanceledException) when (!Enabled) { Release(); Publish(WebSyncPhase.Disabled); }
+                catch (OperationCanceledException) when (!Enabled && pluginPairing is null) { Release(); Publish(WebSyncPhase.Disabled); }
                 catch (SyncHttpException ex) when (ex.Retryable)
                 {
                     nextAttempt = clock.GetUtcNow().Add(ex.Status == HttpStatusCode.TooManyRequests
@@ -170,8 +183,15 @@ internal sealed class WebSyncController : IDisposable
         (string Url, string Code)? pair;
         bool clear;
         string? beginUrl;
-        lock (gate) { pair = pairing; pairing = null; clear = forget; forget = false; beginUrl = beginPairingUrl; beginPairingUrl = null; }
-        if (!Enabled && pair is null && !clear && beginUrl is null && pluginPairing is null)
+        PluginPairingSession? cancel;
+        lock (gate)
+        {
+            pair = pairing; pairing = null;
+            clear = forget; forget = false;
+            beginUrl = beginPairingUrl; beginPairingUrl = null;
+            cancel = cancelRequest;
+        }
+        if (!Enabled && cancel is null && pair is null && !clear && beginUrl is null && pluginPairing is null)
         {
             Release(); ReadIdentity(); nextAttempt = null;
             // Preserve the outcome of a pairing/setup operation while disabled.
@@ -182,6 +202,19 @@ internal sealed class WebSyncController : IDisposable
         {
             lock (gate) { beginPairingUrl ??= beginUrl; pairing ??= pair; forget |= clear; }
             Publish(WebSyncPhase.WaitingOwner); return;
+        }
+        if (cancel is not null)
+        {
+            ReadIdentity();
+            if (store.Exists("pair-request") && store.Load<PluginPairingSession>("pair-request") == cancel)
+                store.Remove("pair-request");
+            if (pluginPairing == cancel) pluginPairing = null;
+            lock (gate) if (cancelRequest == cancel) cancelRequest = null;
+            if (pair is null && !clear && beginUrl is null)
+            {
+                Publish(paired ? WebSyncPhase.Paired : WebSyncPhase.Unpaired);
+                return;
+            }
         }
         if (clear)
         {
@@ -199,9 +232,15 @@ internal sealed class WebSyncController : IDisposable
                 : new(beginUrl, Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant(), "", clock.GetUtcNow().AddMinutes(10));
             store.Save("pair-request", pluginPairing); pollAt = default;
         }
-        if (!paired && pluginPairing is not null && store.Exists("pair-request"))
+        if (pluginPairing is not null)
         {
-            pluginPairing = store.Load<PluginPairingSession>("pair-request");
+            if (paired || !store.Exists("pair-request") ||
+                store.Load<PluginPairingSession>("pair-request") != pluginPairing)
+            {
+                pluginPairing = null;
+                Publish(paired ? WebSyncPhase.Paired : WebSyncPhase.Unpaired);
+                return;
+            }
             if (clock.GetUtcNow() >= pluginPairing.ExpiresAt)
             {
                 store.Remove("pair-request"); pluginPairing = null; Publish(WebSyncPhase.Unpaired); return;
