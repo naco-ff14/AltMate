@@ -138,7 +138,7 @@ public sealed partial class MainWindow
                 rosterPreviewAt = Environment.TickCount64 + 5000;
             }
             var names = service.PreviewNames.ToArray();
-            ImGui.TextWrapped($"対象 {names.Length} キャラ（保存済み在庫あり）");
+            ImGui.TextWrapped($"対象 {names.Length} キャラ（現在の所持品・保存済み在庫）");
             foreach (var name in names) ImGui.TextUnformatted(name);
             if (deliveryItems.Count > 0 && ImGui.Button("別DCを含む名簿を更新（ログアウトします）"))
                 service.Discover(deliveryItems.Keys);
