@@ -35,22 +35,22 @@ public sealed partial class MainWindow
         {
             if (cycle.PausedForSupplies)
             {
-                if (ImGui.Button(Loc.L("補充後に再開", "Resume after restocking")))
+                if (RunButton(Loc.L("補充後に再開", "Resume after restocking")))
                     Plugin.Framework.RunOnFrameworkThread(cycle.ResumeAfterRestock);
                 ImGui.SameLine();
             }
-            if (ImGui.Button(cycle.SaleOnly ? Loc.L("売却停止", "Stop sale") : Loc.L("周回停止", "Stop cycle")))
+            if (RunButton(cycle.SaleOnly ? Loc.L("売却停止", "Stop sale") : Loc.L("周回停止", "Stop cycle")))
                 Plugin.Framework.RunOnFrameworkThread(() => cycle.Stop(cycle.SaleOnly ? "売却を停止しました。" : "周回を停止しました。"));
         }
         else
         {
             ImGui.BeginDisabled(selection.Length == 0);
-            if (ImGui.Button(Loc.L("選択したキャラで周回開始", "Start cycle for selected characters")))
+            if (RunButton(Loc.L("選択したキャラで周回開始", "Start cycle for selected characters")))
                 Plugin.Framework.RunOnFrameworkThread(() => cycle.Start(selection));
             ImGui.EndDisabled();
             ImGui.SameLine();
             ImGui.BeginDisabled(currentId == 0 || config.SubmarineCycleSellItems.Count == 0);
-            if (ImGui.Button(Loc.L("売却だけ実行", "Sell only")))
+            if (RunButton(Loc.L("売却だけ実行", "Sell only")))
             {
                 salePreview = null;
                 salePreviewError = "";

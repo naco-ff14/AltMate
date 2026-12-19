@@ -62,45 +62,27 @@ public sealed partial class MainWindow
         if (historyError.Length != 0) ImGui.TextWrapped(historyError);
     }
 
-    private long deliveryStockRevision = -1;
-    private readonly Dictionary<uint, string[]> deliveryStockLines = new();
-
-    private void DrawDeliveryStock(AccountDelivery service)
-    {
-        if (deliveryItems.Count == 0 || !ImGui.TreeNode("保存済み在庫（全キャラ）")) return;
-        var revision = plugin.ItemInventory.Revision;
-        if (revision != deliveryStockRevision)
-        {
-            deliveryStockLines.Clear();
-            deliveryStockRevision = revision;
-        }
-        foreach (var item in deliveryItems)
-        {
-            if (!deliveryStockLines.TryGetValue(item.Key, out var lines))
-            {
-                lines = service.SavedStock(item.Key)
-                    .GroupBy(r => $"{r.OwnerName}@{r.WorldName} / {r.StorageName}")
-                    .OrderBy(g => g.Key).Select(g => $"{g.Key} ×{g.Sum(r=>r.Quantity)}").ToArray();
-                deliveryStockLines[item.Key] = lines;
-            }
-            ImGui.TextUnformatted(item.Value);
-            if (lines.Length == 0) ImGui.TextUnformatted("保存済みの対象在庫なし");
-            foreach (var line in lines) ImGui.TextUnformatted(line);
-        }
-        ImGui.TreePop();
-    }
-
+    private long rosterPreviewAt;
+    private string rosterPreviewKey = "";
     private void DrawAccountDelivery()
     {
-        if (!ImGui.CollapsingHeader("アカウント内アイテム受け渡し")) return;
         var service = plugin.AccountDelivery;
-        var receive = service.ReceiveEnabled;
-        if (ImGui.Checkbox("Bとして受け取りを確認する",ref receive)) service.ReceiveEnabled = receive;
-        ImGui.TextWrapped("B側でDropboxの自動受取を設定し、受け取り確認を有効にしてください。送り元はAltMateでログインを確認し、ゲーム内のアカウント情報がAと一致したキャラです。初回は対象キャラごとに更新後一度ログインしてください。");
-        if (!service.Running)
+        DrawDeliverySender(service);
+        ImGui.Separator();
+    }
+
+    private void DrawDeliverySender(AccountDelivery service)
+    {
+        if (service.DiscoveryActive)
         {
+            if (ImGui.Button("名簿確認を停止")) service.FinishDiscovery("名簿確認を停止しました");
+        }
+        else if (!service.Running)
+        {
+            var resume = service.ResumeLabel();
+            if (resume != null && RunButton(resume)) { service.Resume(); return; }
             var peers = service.Receivers();
-            if (peers.Length == 0) ImGui.TextWrapped("受取待機中のBが見つかりません。両側を同じ版に更新し、B側で受取確認をオンにしてください。");
+            if (peers.Length == 0) ImGui.TextWrapped("受取キャラが見つかりません。別アカウントでログインし、受取側でも最新版のAltMateを読み込んでください。");
             var b = peers.FirstOrDefault(p=>p.ContentId==deliveryTarget);
             if (ImGui.BeginCombo("受取キャラB",b?.CharacterName ?? "選択"))
             {
@@ -109,6 +91,8 @@ public sealed partial class MainWindow
                         deliveryTarget=p.ContentId;
                 ImGui.EndCombo();
             }
+            ImGui.Spacing();
+            ImGui.TextColored(ThemeAccent, "渡すアイテム");
             DrawTradeHistory();
             if (ImGui.InputText("アイテム名またはID",ref deliveryQuery,100))
             {
@@ -119,14 +103,48 @@ public sealed partial class MainWindow
             }
             foreach (var item in deliveryMatches)
                 if (!deliveryItems.ContainsKey(item.Id) && ImGui.SmallButton($"+ {item.Name}##{item.Id}")) SelectTradeItem(item.Id, item.Name);
+            if (deliveryItems.Count > 0 && ImGui.Button(Loc.L("選択アイテムを一括クリア", "Clear selected items")))
+                deliveryItems.Clear();
+            float remaining = 0;
             foreach (var item in deliveryItems.ToArray())
-                if (ImGui.SmallButton($"解除：{item.Value}##{item.Key}")) deliveryItems.Remove(item.Key);
-            DrawDeliveryStock(service);
-            if (ImGui.Button("回収・受け渡し開始")) service.Start(deliveryTarget,deliveryItems.Keys);
+            {
+                var label = $"{item.Value}  ×";
+                var width = ImGui.CalcTextSize(label).X + 2 * ImGui.GetStyle().FramePadding.X;
+                if (remaining >= width + ImGui.GetStyle().ItemSpacing.X) ImGui.SameLine();
+                else remaining = ImGui.GetContentRegionAvail().X;
+                if (ImGui.Button($"{label}##remove{item.Key}")) deliveryItems.Remove(item.Key);
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("受け渡し対象から外す");
+                remaining -= width + ImGui.GetStyle().ItemSpacing.X;
+            }
+            var previewKey = $"{Plugin.PlayerState.ContentId}/{deliveryTarget}/{plugin.ItemInventory.Revision}/" + string.Join(",",deliveryItems.Keys);
+            if (previewKey != rosterPreviewKey || Environment.TickCount64 >= rosterPreviewAt)
+            {
+                service.Preview(deliveryTarget,deliveryItems.Keys);
+                rosterPreviewKey = previewKey;
+                rosterPreviewAt = Environment.TickCount64 + 5000;
+            }
+            var names = service.PreviewNames.ToArray();
+            ImGui.Separator();
+            ImGui.TextColored(ThemeAccent, $"送り元　{names.Length} キャラ");
+            if (names.Length > 0) ImGui.TextWrapped(string.Join("　/　", names));
+            var canStart = b != null && names.Length > 0 && deliveryItems.Count > 0;
+            ImGui.BeginDisabled(!canStart);
+            if (RunButton("回収・受け渡し開始", new System.Numerics.Vector2(ImGui.GetContentRegionAvail().X, 0)))
+                service.Start(deliveryTarget,deliveryItems.Keys);
+            ImGui.EndDisabled();
+            if (deliveryItems.Count > 0 && ImGui.TreeNode("名簿の管理"))
+            {
+                if (ImGui.Button("別DCを含む名簿を更新（ログアウトします）"))
+                    service.Discover(deliveryItems.Keys);
+                ImGui.TreePop();
+            }
         }
-        else if (ImGui.Button("受け渡し停止")) service.Stop();
+        else if (RunButton("受け渡し停止")) service.Stop();
         ImGui.TextWrapped(service.Status);
-        foreach (var line in service.Report) ImGui.TextWrapped(line);
-        ImGui.Separator();
+        if (service.Report.Any() && ImGui.TreeNode("実行結果"))
+        {
+            foreach (var line in service.Report) ImGui.TextWrapped(line);
+            ImGui.TreePop();
+        }
     }
 }

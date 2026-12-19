@@ -44,6 +44,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IGamepadState Gamepad { get; private set; } = null!;
     [PluginService] internal static IGameInteropProvider InteropProvider { get; private set; } = null!;
     [PluginService] internal static IDataManager DataManager { get; private set; } = null!;
+    [PluginService] internal static IAetheryteList DeliveryAetherytes { get; private set; } = null!;
     [PluginService] internal static IGameGui GameGui { get; private set; } = null!;
     [PluginService] internal static IFramework Framework { get; private set; } = null!;
     [PluginService] internal static IGameInventory GameInventory { get; private set; } = null!;
@@ -277,6 +278,7 @@ public sealed class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.OpenConfigUi += mainWindow.OpenSettings;
         ClientState.Login += OnLogin;
         ChatGui.ChatMessage += OnChatMessage;
+        ChatGui.LogMessage += OnCraftResult;
 
         AddonLifecycle.RegisterListener(AddonEvent.PostSetup, "HousingSignBoard", OnPlacardOpen);
         AddonLifecycle.RegisterListener(AddonEvent.PostRequestedUpdate, "HousingSignBoard", OnPlacardUpdate);
@@ -424,6 +426,17 @@ public sealed class Plugin : IDalamudPlugin
             localConfigurationMirror.Retry(now);
             Log.Warning(error, "AltMate: local configuration copy could not be saved; shared state is unchanged.");
         }
+    }
+
+    private void OnCraftResult(ILogMessage message)
+    {
+        // Local-player synthesis-success rows, with the Item sheet ID in local parameter 1.
+        if (message.LogMessageId is not (1158 or 1159) ||
+            !message.TryGetIntParameter(0, out var item) || item <= 0) return;
+        var quantity = 1;
+        if (message.LogMessageId == 1159 &&
+            (!message.TryGetIntParameter(1, out quantity) || quantity <= 0)) return;
+        mainWindow.RecordCraftResult((uint)item % 1_000_000u, quantity);
     }
 
     private static void OnChatMessage(IHandleableChatMessage chatMessage)
@@ -1116,6 +1129,7 @@ public sealed class Plugin : IDalamudPlugin
         HousingDemolition.Dispose();
         wardObserver?.Dispose();
         ClientState.Login -= OnLogin;
+        ChatGui.LogMessage -= OnCraftResult;
         ChatGui.ChatMessage -= OnChatMessage;
         PluginInterface.UiBuilder.Draw -= windowSystem.Draw;
         PluginInterface.UiBuilder.OpenMainUi -= mainWindow.Toggle;

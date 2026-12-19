@@ -36,9 +36,9 @@ public sealed partial class MainWindow : Window
 
     private static readonly CultureInfo JapaneseCulture = CultureInfo.GetCultureInfo("ja-JP");
     private static readonly CultureInfo EnglishCulture = CultureInfo.GetCultureInfo("en-US");
-    private static readonly Vector4 ThemeAccent = new(0.34f, 0.78f, 1f, 1f);
-    private static readonly Vector4 ThemeAccentSoft = new(0.12f, 0.36f, 0.54f, 0.82f);
-    private const int UnifiedThemeColorCount = 23;
+    private static readonly Vector4 ThemeAccent = new(1f, 0.51f, 0.73f, 1f);
+    private static readonly Vector4 ThemeAccentSoft = new(0.65f, 0.16f, 0.38f, 1f);
+    private const int UnifiedThemeColorCount = 27;
     private const int UnifiedThemeVarCount = 7;
     private readonly Plugin plugin;
     private string scanMessage = string.Empty;
@@ -147,12 +147,12 @@ public sealed partial class MainWindow : Window
         BgAlpha = compactMode
             ? plugin.Configuration.CompactWindowBackgroundOpacity
             : plugin.Configuration.WindowBackgroundOpacity;
-        PushUnifiedTheme();
+
         if (compactMode)
         {
             UpdateCompactLayoutSize();
             DrawCompactMenu();
-            PopUnifiedTheme();
+
             return;
         }
 
@@ -160,26 +160,29 @@ public sealed partial class MainWindow : Window
 
         ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, 8 * ImGuiHelpers.GlobalScale);
         var backgroundOpacity = plugin.Configuration.WindowBackgroundOpacity;
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0.075f, 0.085f, 0.11f, backgroundOpacity));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0.119f, 0.067f, 0.094f, backgroundOpacity));
         if (ImGui.BeginChild("altmate-menu", new Vector2(menuWidth, 0), true))
             DrawMainMenu();
         ImGui.EndChild();
         ImGui.PopStyleColor();
 
         ImGui.SameLine();
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0.055f, 0.065f, 0.085f, backgroundOpacity * 0.82f));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0.092f, 0.049f, 0.072f, backgroundOpacity * 0.82f));
         if (ImGui.BeginChild("altmate-content", new Vector2(0, 0), true))
             DrawSelectedSection();
         ImGui.EndChild();
         ImGui.PopStyleColor();
         ImGui.PopStyleVar();
-        PopUnifiedTheme();
+
     }
 
-    private static void PushUnifiedTheme()
+    public override void PreDraw() => PushUnifiedTheme();
+    public override void PostDraw() => PopUnifiedTheme();
+
+    internal static void PushUnifiedTheme()
     {
         var scale = ImGuiHelpers.GlobalScale;
-        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 6 * scale);
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 9 * scale);
         ImGui.PushStyleVar(ImGuiStyleVar.GrabRounding, 6 * scale);
         ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, 10 * scale);
         ImGui.PushStyleVar(ImGuiStyleVar.PopupRounding, 8 * scale);
@@ -187,32 +190,36 @@ public sealed partial class MainWindow : Window
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(9, 6) * scale);
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(8, 7) * scale);
 
-        ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.91f, 0.94f, 0.98f, 1f));
-        ImGui.PushStyleColor(ImGuiCol.TextDisabled, new Vector4(0.55f, 0.62f, 0.7f, 1f));
-        ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0.2f, 0.29f, 0.38f, 0.7f));
-        ImGui.PushStyleColor(ImGuiCol.FrameBg, new Vector4(0.08f, 0.11f, 0.15f, 0.92f));
-        ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, new Vector4(0.12f, 0.2f, 0.27f, 0.96f));
-        ImGui.PushStyleColor(ImGuiCol.FrameBgActive, new Vector4(0.14f, 0.27f, 0.37f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, new Vector4(0.09f, 0.065f, 0.085f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.TitleBg, new Vector4(0.19f, 0.08f, 0.14f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.TitleBgActive, new Vector4(0.36f, 0.105f, 0.22f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.PopupBg, new Vector4(0.14f, 0.09f, 0.12f, 0.99f));
+        ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.97f, 0.96f, 0.97f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.TextDisabled, new Vector4(0.79f, 0.75f, 0.79f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0.410f, 0.178f, 0.322f, 0.7f));
+        ImGui.PushStyleColor(ImGuiCol.FrameBg, new Vector4(0.17f, 0.15f, 0.18f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, new Vector4(0.292f, 0.107f, 0.226f, 0.96f));
+        ImGui.PushStyleColor(ImGuiCol.FrameBgActive, new Vector4(0.400f, 0.125f, 0.307f, 1f));
         ImGui.PushStyleColor(ImGuiCol.CheckMark, ThemeAccent);
         ImGui.PushStyleColor(ImGuiCol.SliderGrab, ThemeAccentSoft);
         ImGui.PushStyleColor(ImGuiCol.SliderGrabActive, ThemeAccent);
-        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.1f, 0.16f, 0.22f, 0.92f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.14f, 0.3f, 0.42f, 0.98f));
+        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.27f, 0.23f, 0.27f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.454f, 0.125f, 0.346f, 0.98f));
         ImGui.PushStyleColor(ImGuiCol.ButtonActive, ThemeAccentSoft);
-        ImGui.PushStyleColor(ImGuiCol.Header, new Vector4(0.1f, 0.2f, 0.28f, 0.9f));
-        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, new Vector4(0.14f, 0.31f, 0.43f, 0.96f));
+        ImGui.PushStyleColor(ImGuiCol.Header, new Vector4(0.23f, 0.19f, 0.23f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, new Vector4(0.464f, 0.125f, 0.355f, 0.96f));
         ImGui.PushStyleColor(ImGuiCol.HeaderActive, ThemeAccentSoft);
-        ImGui.PushStyleColor(ImGuiCol.Separator, new Vector4(0.18f, 0.33f, 0.44f, 0.72f));
-        ImGui.PushStyleColor(ImGuiCol.TableHeaderBg, new Vector4(0.1f, 0.2f, 0.28f, 0.96f));
-        ImGui.PushStyleColor(ImGuiCol.TableBorderStrong, new Vector4(0.2f, 0.33f, 0.43f, 0.78f));
-        ImGui.PushStyleColor(ImGuiCol.TableBorderLight, new Vector4(0.15f, 0.24f, 0.32f, 0.58f));
-        ImGui.PushStyleColor(ImGuiCol.Tab, new Vector4(0.08f, 0.14f, 0.2f, 0.94f));
-        ImGui.PushStyleColor(ImGuiCol.TabHovered, new Vector4(0.15f, 0.34f, 0.48f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.Separator, new Vector4(0.49f, 0.39f, 0.46f, 0.94f));
+        ImGui.PushStyleColor(ImGuiCol.TableHeaderBg, new Vector4(0.23f, 0.20f, 0.24f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.TableBorderStrong, new Vector4(0.464f, 0.178f, 0.365f, 0.78f));
+        ImGui.PushStyleColor(ImGuiCol.TableBorderLight, new Vector4(0.346f, 0.134f, 0.269f, 0.58f));
+        ImGui.PushStyleColor(ImGuiCol.Tab, new Vector4(0.216f, 0.071f, 0.163f, 0.94f));
+        ImGui.PushStyleColor(ImGuiCol.TabHovered, new Vector4(0.518f, 0.134f, 0.394f, 1f));
         ImGui.PushStyleColor(ImGuiCol.TabActive, ThemeAccentSoft);
-        ImGui.PushStyleColor(ImGuiCol.ScrollbarGrab, new Vector4(0.2f, 0.34f, 0.44f, 0.85f));
+        ImGui.PushStyleColor(ImGuiCol.ScrollbarGrab, new Vector4(0.475f, 0.178f, 0.374f, 0.85f));
     }
 
-    private static void PopUnifiedTheme()
+    internal static void PopUnifiedTheme()
     {
         ImGui.PopStyleColor(UnifiedThemeColorCount);
         ImGui.PopStyleVar(UnifiedThemeVarCount);
@@ -314,8 +321,7 @@ public sealed partial class MainWindow : Window
                 DrawCrafterLeveling();
                 break;
             case MainSection.Items:
-                DrawAccountDelivery();
-                DrawItems();
+                DrawItemWorkspace();
                 break;
             case MainSection.Settings:
                 DrawSettings();
@@ -352,7 +358,7 @@ public sealed partial class MainWindow : Window
         ImGui.Spacing();
         if (!narrow)
         {
-            ImGui.TextColored(new Vector4(0.42f, 0.82f, 1f, 1f), "AltMate");
+            ImGui.TextColored(new Vector4(1.000f, 0.374f, 0.874f, 1f), "AltMate");
             ImGui.TextDisabled("MULTI CHARACTER TOOL");
         }
         ImGui.Spacing();
@@ -394,7 +400,7 @@ public sealed partial class MainWindow : Window
         }
 
         ImGui.Spacing();
-        ImGui.TextColored(new Vector4(0.47f, 0.65f, 0.78f, 1f), label);
+        ImGui.TextColored(new Vector4(0.842f, 0.418f, 0.686f, 1f), label);
     }
 
     private void EnterCompactMode()
@@ -466,9 +472,9 @@ public sealed partial class MainWindow : Window
     {
         var scale = ImGuiHelpers.GlobalScale;
         ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, 8 * scale);
-        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 6 * scale);
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 9 * scale);
         var backgroundOpacity = plugin.Configuration.CompactWindowBackgroundOpacity;
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0.055f, 0.07f, 0.095f, backgroundOpacity));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0.103f, 0.049f, 0.079f, backgroundOpacity));
         ImGui.BeginChild("compact-header", new Vector2(0, 52 * scale), false,
             ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
         ImGui.SetCursorPos(new Vector2(10 * scale, 8 * scale));
@@ -481,10 +487,10 @@ public sealed partial class MainWindow : Window
         ImGui.SameLine();
         ImGui.SetCursorPosY(9 * scale);
         ImGui.BeginGroup();
-        ImGui.TextColored(new Vector4(0.45f, 0.84f, 1f, 1f), "AltMate");
+        ImGui.TextColored(new Vector4(1.000f, 0.401f, 0.883f, 1f), "AltMate");
         ImGui.TextColored(plugin.Configuration.LinkEnabled
                 ? new Vector4(0.45f, 0.9f, 0.55f, 1f)
-                : new Vector4(0.68f, 0.7f, 0.76f, 1f),
+                : new Vector4(0.821f, 0.605f, 0.701f, 1f),
             plugin.Configuration.LinkEnabled ? Loc.L("● 連携中", "● Linked") : Loc.L("● 待機中", "● Standby"));
         ImGui.EndGroup();
         ImGui.SameLine();
@@ -530,7 +536,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0.075f, 0.09f, 0.12f, backgroundOpacity));
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0.130f, 0.067f, 0.101f, backgroundOpacity));
         ImGui.BeginChild("compact-navigation", new Vector2(0, 44 * scale), false,
             ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
         ImGui.SetCursorPos(new Vector2(7 * scale, 7 * scale));
@@ -539,8 +545,8 @@ public sealed partial class MainWindow : Window
         foreach (var (label, section) in items)
         {
             ImGui.PushStyleColor(ImGuiCol.Button, section == selectedSection
-                ? new Vector4(0.12f, 0.42f, 0.62f, 0.95f)
-                : new Vector4(0.12f, 0.14f, 0.19f, 0.96f));
+                ? new Vector4(0.670f, 0.107f, 0.499f, 0.95f)
+                : new Vector4(0.205f, 0.107f, 0.158f, 0.96f));
             var buttonPosition = ImGui.GetCursorScreenPos();
             if (ImGui.Button($"{label}##compact-{section}", new Vector2(buttonWidth, 29 * scale)))
                 OpenSection(section);
@@ -620,13 +626,13 @@ public sealed partial class MainWindow : Window
         var selected = selectedSection == section;
         if (selected)
         {
-            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.12f, 0.42f, 0.62f, 0.92f));
-            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.16f, 0.5f, 0.72f, 1f));
+            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.670f, 0.107f, 0.499f, 0.92f));
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.778f, 0.142f, 0.586f, 1f));
         }
         else
         {
-            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.11f, 0.12f, 0.16f, 0.65f));
-            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.17f, 0.2f, 0.26f, 0.9f));
+            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.173f, 0.098f, 0.134f, 0.65f));
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.281f, 0.151f, 0.221f, 0.9f));
         }
 
         var buttonHeight = detail is null ? 46 : 54;
@@ -642,7 +648,7 @@ public sealed partial class MainWindow : Window
                 buttonPosition.X + MathF.Max(0, (buttonWidth - detailSize.X) / 2),
                 buttonPosition.Y + 31 * ImGuiHelpers.GlobalScale);
             ImGui.GetWindowDrawList().AddText(detailPosition,
-                ImGui.GetColorU32(new Vector4(0.42f, 0.82f, 1f, 1f)), detail);
+                ImGui.GetColorU32(new Vector4(1.000f, 0.374f, 0.874f, 1f)), detail);
         }
         ImGui.PopStyleColor(2);
     }
@@ -703,7 +709,7 @@ public sealed partial class MainWindow : Window
             ? leader.CharacterName : "—";
         DrawHomeCard(Loc.T("LinkStatus"), linkTitle,
             $"{Loc.T("Leader")} {leaderName} / {Loc.T("Connected")} {peers.Length + (Plugin.PlayerState.IsLoaded ? 1 : 0)}",
-            plugin.CharacterLink.RuntimeStopped ? new Vector4(1f, 0.35f, 0.3f, 1f) : new Vector4(0.42f, 0.82f, 1f, 1f),
+            plugin.CharacterLink.RuntimeStopped ? new Vector4(1f, 0.35f, 0.3f, 1f) : new Vector4(1.000f, 0.374f, 0.874f, 1f),
             MainSection.CharacterLink);
 
         var availableGil = plugin.Configuration.CharacterGil.Values.Aggregate(0UL, (total, character) =>
@@ -737,7 +743,7 @@ public sealed partial class MainWindow : Window
             : Loc.L($"次の帰還 {DateTimeOffset.FromUnixTimeSeconds(nextReturnUnix).ToLocalTime():MM/dd HH:mm}",
                 $"Next return {DateTimeOffset.FromUnixTimeSeconds(nextReturnUnix).ToLocalTime():MM/dd HH:mm}");
         DrawHomeCard(Loc.L("潜水艦管理", "Submersibles"), submarineStatus, submarineDetail,
-            returned > 0 ? new Vector4(0.35f, 0.9f, 0.5f, 1f) : new Vector4(0.42f, 0.82f, 1f, 1f),
+            returned > 0 ? new Vector4(0.35f, 0.9f, 0.5f, 1f) : new Vector4(1.000f, 0.374f, 0.874f, 1f),
             MainSection.Submarines);
 
         var deliveryRecords = plugin.Configuration.CustomDeliveryCharacters.Values.ToArray();
@@ -759,8 +765,8 @@ public sealed partial class MainWindow : Window
     private void DrawHomeCard(string title, string mainText, string detail, Vector4 accent,
         MainSection destination, string idSuffix = "")
     {
-        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.09f, 0.105f, 0.14f, 0.88f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.13f, 0.16f, 0.21f, 0.96f));
+        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.151f, 0.080f, 0.118f, 0.88f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.227f, 0.116f, 0.178f, 0.96f));
         var position = ImGui.GetCursorScreenPos();
         var height = 88 * ImGuiHelpers.GlobalScale;
         if (ImGui.Button($"##home-card-{destination}-{idSuffix}", new Vector2(-1, height)))
@@ -770,9 +776,9 @@ public sealed partial class MainWindow : Window
         var draw = ImGui.GetWindowDrawList();
         var scale = ImGuiHelpers.GlobalScale;
         draw.AddRectFilled(position, position + new Vector2(4 * scale, height), ImGui.GetColorU32(accent), 3 * scale);
-        draw.AddText(position + new Vector2(16, 10) * scale, ImGui.GetColorU32(new Vector4(0.72f, 0.82f, 0.92f, 1f)), title);
+        draw.AddText(position + new Vector2(16, 10) * scale, ImGui.GetColorU32(new Vector4(0.994f, 0.641f, 0.835f, 1f)), title);
         draw.AddText(position + new Vector2(16, 34) * scale, ImGui.GetColorU32(accent), mainText);
-        draw.AddText(position + new Vector2(16, 59) * scale, ImGui.GetColorU32(new Vector4(0.58f, 0.62f, 0.69f, 1f)), detail);
+        draw.AddText(position + new Vector2(16, 59) * scale, ImGui.GetColorU32(new Vector4(0.745f, 0.516f, 0.629f, 1f)), detail);
         ImGui.Spacing();
     }
 
@@ -898,7 +904,7 @@ public sealed partial class MainWindow : Window
         System.Collections.Generic.List<HousingDisplayEntry> estates)
     {
         ImGui.TextColored(kind == OwnedEstateKind.Personal
-                ? new Vector4(0.42f, 0.82f, 1f, 1f)
+                ? new Vector4(1.000f, 0.374f, 0.874f, 1f)
                 : new Vector4(0.72f, 0.58f, 1f, 1f), title);
         if (estates.Count == 0)
         {
@@ -1003,12 +1009,33 @@ public sealed partial class MainWindow : Window
     private static bool DrawSubMenuButton(string label, bool selected)
     {
         if (selected)
-            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.12f, 0.42f, 0.62f, 0.85f));
+            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.670f, 0.107f, 0.499f, 0.85f));
         else
-            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.12f, 0.13f, 0.17f, 0.7f));
+            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.184f, 0.107f, 0.144f, 0.7f));
         var clicked = ImGui.Button(label, new Vector2(145 * ImGuiHelpers.GlobalScale, 32 * ImGuiHelpers.GlobalScale));
         ImGui.PopStyleColor();
         return clicked;
+    }
+
+    private static void FeatureTab(string label, Action draw, ImGuiTabItemFlags flags = ImGuiTabItemFlags.None)
+    {
+        if (!ImGui.BeginTabItem(label, flags)) return;
+        try { draw(); }
+        finally { ImGui.EndTabItem(); }
+    }
+
+    private static bool RunButton(string label, Vector2 size = default)
+    {
+        float scale = ImGuiHelpers.GlobalScale;
+        if (size.X == 0) size.X = Math.Min(ImGui.GetContentRegionAvail().X,
+            Math.Max(110 * scale, ImGui.CalcTextSize(label).X + 30 * scale));
+        if (size.Y == 0) size.Y = ImGui.GetFrameHeight() + 6 * scale;
+        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.60f, 0.13f, 0.33f, 1));
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.69f, 0.19f, 0.40f, 1));
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.48f, 0.09f, 0.28f, 1));
+        var pressed = ImGui.Button(label, size);
+        ImGui.PopStyleColor(3);
+        return pressed;
     }
 
     private static void DrawPageTitle(string title, string description)
@@ -1060,7 +1087,7 @@ public sealed partial class MainWindow : Window
         }
         ImGui.Separator();
 
-        ImGui.TextColored(new Vector4(0.42f, 0.82f, 1f, 1f), Loc.L("キャラクター・リテイナー", "Characters & Retainers"));
+        ImGui.TextColored(new Vector4(1.000f, 0.374f, 0.874f, 1f), Loc.L("キャラクター・リテイナー", "Characters & Retainers"));
         var flags = ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH |
                     ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.Sortable;
         if (ImGui.BeginTable("gil-characters", 4, flags))
@@ -1089,13 +1116,13 @@ public sealed partial class MainWindow : Window
                     cycle.HasEntry(lottery) && !lottery.ResultChecked && lottery.BidGilDeposited > 0)
                     DrawGilRow(Loc.L("　└ ハウジング抽選預かり中", "　└ Housing lottery deposit"),
                         lottery.PlotAddress ?? Loc.L("応募した土地", "Entered plot"), lottery.BidGilDeposited,
-                        lottery.LastCheckedAt, true, new Vector4(0.35f, 0.8f, 1f, 1f));
+                        lottery.LastCheckedAt, true, new Vector4(1.000f, 0.311f, 0.864f, 1f));
             }
             ImGui.EndTable();
         }
 
         ImGui.Spacing();
-        ImGui.TextColored(new Vector4(0.42f, 0.82f, 1f, 1f), Loc.L("FCチェスト", "Free Company Chests"));
+        ImGui.TextColored(new Vector4(1.000f, 0.374f, 0.874f, 1f), Loc.L("FCチェスト", "Free Company Chests"));
         if (plugin.FreeCompanyChestStatus is { } chestStatus)
             ImGui.TextWrapped(chestStatus);
         ImGui.TextDisabled(Loc.IsEnglish
@@ -1146,6 +1173,7 @@ public sealed partial class MainWindow : Window
                 DrawSubmarineCycle();
                 ImGui.EndTabItem();
             }
+            FeatureTab(Loc.L("パーツ製作", "Part crafting"), DrawCompanyPlan);
             ImGui.EndTabBar();
         }
     }
@@ -1434,7 +1462,7 @@ public sealed partial class MainWindow : Window
             ImGui.SetTooltip(Loc.L("右クリックで航路を表示", "Right-click to show route"));
         if (ImGui.BeginPopupContextItem($"submarine-route-{fc.FreeCompanyId}-{submarine.Name}"))
         {
-            ImGui.TextColored(new Vector4(0.42f, 0.82f, 1f, 1f), submarine.Name);
+            ImGui.TextColored(new Vector4(1.000f, 0.374f, 0.874f, 1f), submarine.Name);
             ImGui.TextDisabled($"{DisplayFcName(fc.Name)}（{fc.WorldName}）");
             ImGui.Separator();
             ImGui.TextUnformatted(Loc.L("航行航路", "Voyage Route"));
@@ -1447,7 +1475,7 @@ public sealed partial class MainWindow : Window
             ImGui.EndPopup();
         }
         ImGui.TableNextColumn();
-        ImGui.TextColored(underway ? new Vector4(0.35f, 0.8f, 1f, 1f) : new Vector4(0.3f, 0.9f, 0.45f, 1f),
+        ImGui.TextColored(underway ? new Vector4(1.000f, 0.311f, 0.864f, 1f) : new Vector4(0.3f, 0.9f, 0.45f, 1f),
             underway ? Loc.L("航海中", "Voyaging") : Loc.L("帰還済", "Returned"));
         ImGui.TableNextColumn(); ImGui.TextDisabled(returnAt?.ToString("MM/dd (ddd) HH:mm") ?? "—");
         ImGui.TableNextColumn();
@@ -1527,8 +1555,15 @@ public sealed partial class MainWindow : Window
     private void DrawSettings()
     {
         DrawPageTitle(Loc.T("Settings"), Loc.T("SettingsDescription"));
-        DrawWebSyncSettings();
-        DrawPerformanceDiagnostics();
+        if (!ImGui.BeginTabBar("##settings-pages")) return;
+        FeatureTab(Loc.L("表示・通知", "Display and notifications"), DrawGeneralSettings);
+        FeatureTab(Loc.L("Web同期", "Web sync"), DrawWebSyncSettings);
+        FeatureTab(Loc.L("動作計測", "Performance"), DrawPerformanceDiagnostics);
+        ImGui.EndTabBar();
+    }
+
+    private void DrawGeneralSettings()
+    {
         DrawSettingScope(SettingScope.SharedOnPc);
         ImGui.TextWrapped(Loc.L("以下の表示設定は同じPCで共通です。ウィンドウの位置と最小化状態はクライアント別です。",
             "Display settings below are shared on this PC. Window position and minimized state are per client."));
@@ -1935,13 +1970,13 @@ public sealed partial class MainWindow : Window
         ImGui.EndDisabled();
         if (link.IsLinkedRouletteRunning)
         {
-            if (ImGui.Button(Loc.L("周回停止", "Stop roulette loop")))
+            if (RunButton(Loc.L("周回停止", "Stop roulette loop")))
                 link.StopLinkedRoulette();
         }
         else
         {
             ImGui.BeginDisabled(fixedDungeon && config.LinkedDungeonId == 0);
-            if (ImGui.Button(Loc.L("周回開始", "Start duty loop")))
+            if (RunButton(Loc.L("周回開始", "Start duty loop")))
                 link.StartLinkedRoulette(fixedDungeon ? (byte)0 : options[option], runs, fixedDungeon ? config.LinkedDungeonId : 0);
             ImGui.EndDisabled();
         }
@@ -1961,7 +1996,7 @@ public sealed partial class MainWindow : Window
         if (plugin.CharacterLink.RuntimeStopped)
         {
             ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.12f, 0.52f, 0.28f, 0.95f));
-            if (ImGui.Button(Loc.T("ResumeLink"), new Vector2(180 * ImGuiHelpers.GlobalScale, 38 * ImGuiHelpers.GlobalScale)))
+            if (RunButton(Loc.T("ResumeLink"), new Vector2(180 * ImGuiHelpers.GlobalScale, 38 * ImGuiHelpers.GlobalScale)))
                 plugin.CharacterLink.Resume();
             ImGui.PopStyleColor();
             ImGui.SameLine();
@@ -1974,7 +2009,7 @@ public sealed partial class MainWindow : Window
                 plugin.CharacterLink.EmergencyStop();
             ImGui.PopStyleColor();
             ImGui.SameLine();
-            ImGui.TextColored(new Vector4(0.42f, 0.82f, 1f, 1f),
+            ImGui.TextColored(new Vector4(1.000f, 0.374f, 0.874f, 1f),
                 Loc.Status(GetDisplayedStatus(plugin.CharacterLink.LastAction, x => x.LastAction)));
         }
 
@@ -2058,7 +2093,7 @@ public sealed partial class MainWindow : Window
         ImGui.Spacing();
         if (!plugin.CharacterLink.IsLeader)
         {
-            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.12f, 0.42f, 0.62f, 0.92f));
+            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.670f, 0.107f, 0.499f, 0.92f));
             if (ImGui.Button(Loc.T("MoveToLeader"), new Vector2(180 * ImGuiHelpers.GlobalScale, 32 * ImGuiHelpers.GlobalScale)))
                 plugin.CharacterLink.MoveToLeader();
             ImGui.PopStyleColor();
@@ -2067,6 +2102,16 @@ public sealed partial class MainWindow : Window
             ImGui.TextDisabled(Loc.T("DifferentWorldHelp"));
         }
 
+        if (!ImGui.BeginTabBar("##link-options")) return;
+        FeatureTab(Loc.L("追従・移動", "Movement"), DrawLinkMovement);
+        FeatureTab(Loc.L("パーティ・操作", "Party and interaction"), DrawLinkParty);
+        FeatureTab(Loc.L("戦闘・ジョブ", "Combat and jobs"), DrawLinkCombat);
+        FeatureTab(Loc.L("接続・診断", "Clients and diagnostics"), DrawLinkClients);
+        ImGui.EndTabBar();
+    }
+
+    private void DrawLinkMovement()
+    {
         if (ImGui.CollapsingHeader(Loc.L("追従", "Following") + "##link-follow", ImGuiTreeNodeFlags.DefaultOpen))
         {
             var autoFollow = plugin.Configuration.AutoFollowEnabled;
@@ -2255,6 +2300,10 @@ public sealed partial class MainWindow : Window
             }
         }
 
+    }
+
+    private void DrawLinkParty()
+    {
         if (ImGui.CollapsingHeader(Loc.L("パーティ・コンテンツ", "Party and duties") + "##link-party"))
         {
             var syncDuty = plugin.Configuration.SyncDutyCommenceEnabled;
@@ -2303,6 +2352,10 @@ public sealed partial class MainWindow : Window
                 "With TextAdvance enabled on both clients, quest acceptance, dialogue and completion can continue automatically."));
         }
 
+    }
+
+    private void DrawLinkCombat()
+    {
         if (ImGui.CollapsingHeader(Loc.L("戦闘・BMR・RSR", "Combat, BMR and RSR") + "##link-combat"))
         {
             var autoTankStance = plugin.Configuration.AutoTankStanceEnabled;
@@ -2490,6 +2543,10 @@ public sealed partial class MainWindow : Window
             }
         }
 
+    }
+
+    private void DrawLinkClients()
+    {
         if (ImGui.CollapsingHeader(Loc.L("フォロワーFPS制限", "Follower FPS limit") + "##link-fps"))
         {
             ImGui.TextDisabled(Loc.L(
@@ -2564,8 +2621,8 @@ public sealed partial class MainWindow : Window
             ImGui.TextUnformatted($"{peer.CharacterName}\n{peer.WorldName}");
             ImGui.TableNextColumn();
             ImGui.TextColored(peer.ContentId == plugin.Configuration.LinkLeaderContentId
-                    ? new Vector4(0.35f, 0.82f, 1f, 1f)
-                    : new Vector4(0.65f, 0.75f, 0.85f, 1f),
+                    ? new Vector4(1.000f, 0.311f, 0.874f, 1f)
+                    : new Vector4(0.918f, 0.579f, 0.768f, 1f),
                 peer.ContentId == plugin.Configuration.LinkLeaderContentId ? Loc.T("Leader") : Loc.T("Follower"));
             ImGui.TableNextColumn();
             ImGui.TextUnformatted(peer.JobName);
@@ -2661,7 +2718,7 @@ public sealed partial class MainWindow : Window
             ? Loc.L("応募期間", "Entry Period")
             : Loc.L("結果発表期間", "Results Period");
         var phaseColor = cycle.Phase == LotteryPhase.Entry
-            ? new Vector4(0.35f, 0.8f, 1f, 1f)
+            ? new Vector4(1.000f, 0.311f, 0.864f, 1f)
             : new Vector4(1f, 0.72f, 0.2f, 1f);
 
         ImGui.TextColored(phaseColor, $"{Loc.L("現在", "Current")}：{phaseText}");
