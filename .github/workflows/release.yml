@@ -73,11 +73,15 @@ jobs:
 
       - name: Restore
         if: env.RELEASE_EXISTS != 'true'
-        run: dotnet restore AltMate.csproj
+        run: dotnet restore AltMate.csproj --locked-mode
 
       - name: Build
         if: env.RELEASE_EXISTS != 'true'
         run: dotnet build AltMate.csproj -c Release --no-restore
+
+      - name: Check SQLite write retries
+        if: env.RELEASE_EXISTS != 'true'
+        run: dotnet run --project tests/Inventory -c Release
 
       - name: Run regression tests
         if: env.RELEASE_EXISTS != 'true'
@@ -142,6 +146,11 @@ jobs:
             $names = $zip.Entries.FullName
             foreach ($required in @(
               "AltMate.dll",
+              "Microsoft.Data.Sqlite.dll",
+              "SQLitePCLRaw.batteries_v2.dll",
+              "SQLitePCLRaw.core.dll",
+              "SQLitePCLRaw.provider.e_sqlite3.dll",
+              "runtimes/win-x64/native/e_sqlite3.dll",
               "NoireLib.dll",
               "Penumbra.Api.dll",
               "System.Security.Cryptography.ProtectedData.dll",
