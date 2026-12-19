@@ -179,11 +179,23 @@ internal sealed unsafe partial class AccountDelivery
         if (selected!=0 && SubmarineCycle.SelectRetainerOption(closing)) return;
         plugin.SubmarineCycle.AdvanceRetainerDialogue();
     }
-    private void CheckEmptyQueue()
+    private IEnumerator<Item>? queueScan;
+    private bool CheckEmptyQueue()
     {
+        queueScan ??= Plugin.DataManager.GetExcelSheet<Item>().AsEnumerable().GetEnumerator();
         var get = Plugin.PluginInterface.GetIpcSubscriber<uint,bool,int>("Dropbox.GetItemQuantity");
-        foreach (var row in Plugin.DataManager.GetExcelSheet<Item>())
-            if (get.InvokeFunc(row.RowId,false)>0 || (row.CanBeHq && get.InvokeFunc(row.RowId,true)>0))
+        for (var i=0;i<512;i++)
+        {
+            if (!queueScan.MoveNext())
+            {
+                queueScan.Dispose();
+                queueScan = null;
+                return true;
+            }
+            var row = queueScan.Current;
+            if (row.RowId != 0 && (get.InvokeFunc(row.RowId,false)>0 || (row.CanBeHq && get.InvokeFunc(row.RowId,true)>0)))
                 throw new InvalidOperationException("Dropboxの既存キューを空にしてください");
+        }
+        return false;
     }
 }
