@@ -15,6 +15,7 @@ internal sealed unsafe partial class AccountDelivery
 
     private void ChangeDeliveryWorld(string destination)
     {
+        VerifyCollectedBags("ワールド移動直前");
         AuditInventory("ワールド移動前", destination);
         if (!Plugin.PluginInterface.GetIpcSubscriber<string,bool>("Lifestream.ChangeWorld").InvokeFunc(destination))
             throw new InvalidOperationException($"{destination} へのワールド移動を開始できません");
