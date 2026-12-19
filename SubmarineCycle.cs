@@ -61,7 +61,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     private readonly Dictionary<RewardItem, int> rewards = new();
     private readonly Dictionary<RewardItem, int> sold = new();
     private HashSet<uint> sellItems = new();
-    private FileStream? accountLease;
+    private FileStream? accountLease, gameAccountLease;
     internal bool SaleOnly { get; private set; }
 
     internal readonly record struct Character(ulong Id, string Name, int Account);
@@ -183,6 +183,10 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     {
         var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AltMate");
         Directory.CreateDirectory(directory);
+        var gameAccount = AccountDelivery.LiveAccount();
+        if (gameAccount != 0)
+            gameAccountLease = new FileStream(Path.Combine(directory, $"automation-account-{gameAccount}.lock"),
+                FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         accountLease = new FileStream(Path.Combine(directory, $"submarine-cycle-{account}.lock"),
             FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
@@ -204,6 +208,8 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
         RestoreRetainerAutomation();
         accountLease?.Dispose();
         accountLease = null;
+        gameAccountLease?.Dispose();
+        gameAccountLease = null;
         Status = reason;
     }
 

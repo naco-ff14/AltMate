@@ -85,6 +85,7 @@ internal sealed unsafe partial class AccountDelivery
         if (agent == null) return;
         if (!agent->IsAgentActive()) { agent->Show(); return; }
         if (!Loaded(saddle[0]) || !Loaded(saddle[1]) || !Transfer(saddle.Where(Loaded))) return;
+        plugin.ItemInventoryScanner.RefreshDeliveryInventory(false);
         agent->Hide();
         Enter(Step.Bell,"リテイナー呼び出しベルへ移動",360);
     }
@@ -171,6 +172,7 @@ internal sealed unsafe partial class AccountDelivery
             var active=manager->GetActiveRetainer();
             if (selected==0 || active==null || active->RetainerId!=selected || !retainers.All(Loaded)) return;
             if (!Transfer(retainers)) return;
+            plugin.ItemInventoryScanner.RefreshDeliveryInventory(true);
             visited.Add(selected);
             closing=true;
             agent->Hide();

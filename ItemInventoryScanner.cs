@@ -120,6 +120,13 @@ internal sealed unsafe class ItemInventoryScanner : IDisposable
         }
     }
 
+    internal void RefreshDeliveryInventory(bool includeRetainer)
+    {
+        var now = DateTime.UtcNow;
+        ScanCharacterContainers(now);
+        if (includeRetainer) ScanRetainer(now);
+    }
+
     private void ScanCharacterContainers(DateTime now)
     {
         var ownerKey = $"character:{Plugin.PlayerState.ContentId}";
