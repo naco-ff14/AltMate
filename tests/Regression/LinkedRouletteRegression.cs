@@ -9,6 +9,15 @@ internal static class LinkedRouletteRegression
             if (!ok) throw new InvalidOperationException(message);
         }
 
+        for (var flags = 0; flags < 8; flags++)
+            Require(LinkedRouletteSession.FollowerConfigured((flags & 1) != 0, (flags & 2) != 0,
+                (flags & 4) != 0) == (flags == 7), "all follower settings are required");
+        Require(!LinkedRouletteSession.QueueChanged(false, true, false, false), "allow initial queue population");
+        Require(LinkedRouletteSession.QueueChanged(true, true, false, false), "lost queue identity after readiness");
+        Require(LinkedRouletteSession.QueueChanged(false, true, false, true), "wrong fixed dungeon");
+        Require(LinkedRouletteSession.QueueChanged(true, false, false, false), "cancelled queue");
+        Require(!LinkedRouletteSession.QueueChanged(true, true, true, true), "unchanged queue");
+
         var loop = new LinkedRouletteSession();
         ulong[] four = [11, 12, 13, 14];
         foreach (byte unsupported in new byte[] { 0, 4, 6, 7, 9, 15, 17 })

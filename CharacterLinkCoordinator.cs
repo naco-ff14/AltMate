@@ -886,6 +886,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
         target.LinkEnabled = fast.LinkEnabled;
         target.LeaderContentId = fast.LeaderContentId;
         target.AutoFollow = fast.AutoFollow;
+        target.CombatLinkEnabled = fast.CombatLinkEnabled;
+        target.SyncDutyCommenceEnabled = fast.SyncDutyCommenceEnabled;
         target.Flying = fast.Flying;
         target.InDuty = fast.InDuty;
         target.DutySectionGeneration = fast.DutySectionGeneration;
@@ -2260,6 +2262,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 LinkEnabled = plugin.Configuration.LinkEnabled && !runtimeStopped,
                 LeaderContentId = plugin.Configuration.LinkLeaderContentId,
                 AutoFollow = plugin.Configuration.AutoFollowEnabled,
+                CombatLinkEnabled = plugin.Configuration.CombatLinkEnabled,
+                SyncDutyCommenceEnabled = plugin.Configuration.SyncDutyCommenceEnabled,
                 X = local.Position.X,
                 Y = local.Position.Y,
                 Z = local.Position.Z,
@@ -2321,6 +2325,8 @@ public sealed partial class CharacterLinkCoordinator : IDisposable
                 LinkEnabled = plugin.Configuration.LinkEnabled && !runtimeStopped,
                 LeaderContentId = plugin.Configuration.LinkLeaderContentId,
                 AutoFollow = plugin.Configuration.AutoFollowEnabled,
+                CombatLinkEnabled = plugin.Configuration.CombatLinkEnabled,
+                SyncDutyCommenceEnabled = plugin.Configuration.SyncDutyCommenceEnabled,
                 X = local.Position.X,
                 Y = local.Position.Y,
                 Z = local.Position.Z,

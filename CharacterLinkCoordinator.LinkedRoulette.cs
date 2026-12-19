@@ -56,8 +56,8 @@ public sealed partial class CharacterLinkCoordinator
         var now = DateTime.UtcNow;
         if (members.Length != 4 || !AllRouletteFollowersReady(members, now, inDuty: false))
         {
-            LinkedRouletteStatus = Loc.L("同じエリアに連携中の4人を揃えてから開始してください。",
-                "All four linked characters must be ready in the same area.");
+            LinkedRouletteStatus = Loc.L("同じエリアに4人を揃え、全員の連携・自動追従・戦闘連携・突入同期とバージョンを確認してください。",
+                "Check all four clients: same area, link, auto-follow, combat link, duty commence sync and matching versions.");
             return;
         }
         if (!linkedRoulette.Begin(roulette, runs, Plugin.PlayerState.ContentId, members, dungeonId))
@@ -122,6 +122,7 @@ public sealed partial class CharacterLinkCoordinator
         var world = Plugin.PlayerState.CurrentWorld.Value.Name.ToString();
         return members.All(id => id == owner || (peers.TryGetValue(id, out var peer) &&
             now - peer.ReceivedAtUtc < TimeSpan.FromSeconds(3) && peer.LinkEnabled &&
+            LinkedRouletteSession.FollowerConfigured(peer.AutoFollow, peer.CombatLinkEnabled, peer.SyncDutyCommenceEnabled) &&
             peer.LeaderContentId == owner && peer.TerritoryType == territory &&
             peer.InDuty == inDuty && (inDuty || !peer.InCombat && !peer.Mounted && !peer.RidingPillion) &&
             string.Equals(peer.WorldName, world, StringComparison.OrdinalIgnoreCase)));
@@ -260,9 +261,10 @@ public sealed partial class CharacterLinkCoordinator
                 var matches = fixedId == 0 ? queuedId == linkedRoulette.RouletteId :
                     queuedId == 0 && queue->QueuedEntries[0].ContentType == ContentsType.Regular &&
                     queue->QueuedEntries[0].Id == fixedId;
-                if ((state == ContentsFinderQueueState.None && rouletteQueueObserved) ||
-                    (state != ContentsFinderQueueState.None && queuedId != 0 && queuedId != linkedRoulette.RouletteId))
+                if (LinkedRouletteSession.QueueChanged(rouletteQueueObserved,
+                    state != ContentsFinderQueueState.None, matches, queuedId != 0 || queue->QueuedEntries[0].Id != 0))
                 {
+                    rouletteQueueReady = false;
                     HaltLinkedRoulette("申請が終了・変更されたため再申請しません。", "The queue ended or changed; not requeueing.");
                     return;
                 }
