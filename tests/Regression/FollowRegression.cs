@@ -31,6 +31,21 @@ internal static class FollowRegression
         var justPastWaypoint = new Vector3(4, 0, 12.5f);
         Check(trail.TryGetTarget(justPastWaypoint, 2, out var hold, out _) && hold == justPastWaypoint,
             "passing the spacing waypoint never sends the follower backward");
+        var slope = new DutyFollowTrail();
+        slope.Observe(Vector3.Zero, 0);
+        slope.Observe(new(0, .4f, 2), 100);
+        slope.Observe(new(0, .4f, 5), 200);
+        Check(slope.TryGetTarget(new(0, 0, 1.8f), 1, out var uphill, out _) && uphill.Z > 3,
+            "a small vertical step does not stall horizontal movement");
+        var passed = new Vector3(0, .4f, 4.8f);
+        Check(slope.TryGetTarget(passed, 2, out var stopped, out _) && stopped == passed,
+            "overshooting the spacing cutoff by more than one unit holds position");
+        var stairs = new DutyFollowTrail();
+        stairs.Observe(Vector3.Zero, 0);
+        stairs.Observe(new(0, 3, 2), 100);
+        stairs.Observe(new(4, 3, 2), 200);
+        Check(stairs.TryGetTarget(new(0, 0, 2), 1, out var lower, out _) && lower.X == 0,
+            "another floor cannot advance the corner");
         var fullTrail = new DutyFollowTrail();
         for (var i = 0; i < 384; i++)
             fullTrail.Observe(new Vector3(i, 0, 0), i);

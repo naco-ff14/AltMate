@@ -96,12 +96,16 @@ internal sealed class DutyFollowTrail
     private static bool ReachedWaypoint(Vector3 follower, Vector3 start, Vector3 waypoint)
     {
         var offset = follower - waypoint;
+        // Movement is horizontal. Accept small steps without skipping another floor.
+        if (MathF.Abs(offset.Y) > 1.25f) return false;
+        offset.Y = 0;
         if (offset.LengthSquared() <= ArrivalDistance * ArrivalDistance)
             return true;
 
         // Forward overshoot on the same segment should not produce a reverse input.
         var segment = waypoint - start;
-        if (segment.LengthSquared() < 0.0001f || offset.LengthSquared() > 1f)
+        segment.Y = 0;
+        if (segment.LengthSquared() < 0.0001f)
             return false;
         var direction = Vector3.Normalize(segment);
         var ahead = Vector3.Dot(offset, direction);
