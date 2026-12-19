@@ -273,6 +273,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         activeResumeFile = ResumePath(donor.Id);
         connectNextSender = false;
         pendingKey = 0;
+        confirmedBags = null;
         visited.Clear();
         selected = 0;
         closing = false;
@@ -373,6 +374,9 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
 
     private void Collected()
     {
+        if (Plugin.Condition[ConditionFlag.OccupiedSummoningBell] || !BagReady()) return;
+        VerifyCollectedBags("呼び鈴を閉じた後");
+        AuditInventory("呼び鈴終了後の照合完了");
         RestoreRetainer();
         manifest = BagCounts(items);
         if (manifest.Count == 0)
@@ -394,6 +398,8 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     private void ApproachRecipient()
     {
         if (Busy("Lifestream.IsBusy")) return;
+        if (!BagReady()) return;
+        VerifyCollectedBags("Bへの移動前後");
         lsOwned = false;
         var b = Receivers().FirstOrDefault(x => x.ContentId == recipient);
         if (b == null) { Status = $"{donor.Name} — Bのオンライン情報待ち"; return; }
