@@ -138,6 +138,17 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         return characters.Values.Where(c => c.Account == me.Account).OrderByDescending(c => c.Id == current).ThenBy(c => c.Name).ToArray();
     }
 
+    internal StoredItemRecord[] SavedStock(uint itemId) => plugin.ItemInventory.Search(itemId.ToString())
+        .Where(row => row.StorageKind is ItemStorageKind.Inventory or ItemStorageKind.Saddlebag or ItemStorageKind.Retainer)
+        .ToArray();
+
+    private static bool BelongsTo(StoredItemRecord row, SubmarineCycle.Character character)
+    {
+        if (row.StorageKind != ItemStorageKind.Retainer) return row.OwnerKey == $"character:{character.Id}";
+        var separator = row.OwnerName.IndexOf(" / ", StringComparison.Ordinal);
+        return separator > 0 && character.Name == $"{row.OwnerName[..separator]}@{row.WorldName}";
+    }
+
     internal void Start(ulong to, IEnumerable<uint> selectedItems)
     {
         if (Running) return;
@@ -177,7 +188,10 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             Report.Clear();
             if (skipped > 0) Report.Add($"所属未確認の登録キャラ {skipped} 人を除外。対象にするには更新後に各キャラで一度ログインしてください。");
             donors.Clear();
-            foreach (var c in roster) donors.Enqueue(c);
+            var stock = items.SelectMany(SavedStock).ToArray();
+            foreach (var c in roster.OrderByDescending(c => c.Id == me)
+                         .ThenByDescending(c => stock.Any(row => BelongsTo(row, c))))
+                donors.Enqueue(c);
             BeginDonor();
         }
         catch (Exception ex) { Stop(ex.Message); }
