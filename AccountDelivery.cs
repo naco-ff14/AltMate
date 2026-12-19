@@ -22,6 +22,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     private Step step;
     private HashSet<uint> items = new();
     private ulong recipient;
+    private bool connectNextSender;
     private long next, deadline;
     private bool requested, dropOwned, lsOwned, suppressedByUs;
     private FileStream? accountLease, recipientLease;
@@ -160,7 +161,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     private static void Action(string ipc) => Plugin.PluginInterface.GetIpcSubscriber<object>(ipc).InvokeAction();
     private static FileStream Lease(string name) => new(Path.Combine(Folder,name), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 
-    private Sender[] DeliveryRoster(ulong current, ulong to)
+    private Sender[] DeliveryRoster(ulong current, ulong to, ulong account)
     {
         var senders = new Dictionary<ulong, Sender>();
         var me = Plugin.PlayerState.CharacterName;
@@ -173,7 +174,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
         {
             var member = Read<Membership>(path);
             if (member == null || member.CharacterId == 0 || member.CharacterId == current ||
-                member.CharacterId == to || member.AccountId != senderAccount) continue;
+                member.CharacterId == to || member.AccountId != account) continue;
             var name = member.Name;
             var world = member.World;
             if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(world))
@@ -218,7 +219,10 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
                 throw new InvalidOperationException("B側も更新して受取確認をオンにしてください");
             if (receiverMembership.AccountId == senderAccount)
                 throw new InvalidOperationException("同じゲームアカウントのキャラは同時に受け渡しできません");
-            var roster = DeliveryRoster(me,to);
+            var roster = PlannedSenders(to,items);
+            if (roster.Length == 0) throw new InvalidOperationException("対象品の保存済み在庫がある送り元は0キャラです");
+            if (!roster.Select(c=>c.Id).SequenceEqual(preview.Select(c=>c.Id)))
+                throw new InvalidOperationException("在庫または所属情報が変わりました。対象一覧を更新してください");
             if (!Receivers().Any(x=>x.ContentId == to)) throw new InvalidOperationException("選択したBの受取待機が確認できません");
             if (Busy("Dropbox.IsBusy") || AutoRetainerState("GetMultiModeStatus") || Busy("Lifestream.IsBusy"))
                 throw new InvalidOperationException("Dropbox・AutoRetainerマルチモード・Lifestreamを待機状態にしてください");
@@ -229,10 +233,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             Report.Clear();
             Report.Add($"送り元 {roster.Length} 人：{string.Join("、", roster.Select(c => c.Name))}");
             donors.Clear();
-            var stock = items.SelectMany(SavedStock).ToArray();
-            foreach (var c in roster.OrderByDescending(c => c.Id == me)
-                         .ThenByDescending(c => stock.Any(row => BelongsTo(row, c))))
-                donors.Enqueue(c);
+            foreach (var c in roster) donors.Enqueue(c);
             BeginDonor();
         }
         catch (Exception ex) { Stop(ex.Message); }
@@ -248,6 +249,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     {
         if (donors.Count == 0) { step = Step.Idle; Stop("全対象キャラの処理完了"); return; }
         donor = donors.Dequeue();
+        connectNextSender = false;
         pendingKey = 0;
         visited.Clear();
         selected = 0;
@@ -261,6 +263,15 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     private void Update(IFramework framework)
     {
         var now = Environment.TickCount64;
+        if (discoveryActive)
+        {
+            if (now >= nextDiscoveryTick)
+            {
+                nextDiscoveryTick = now + 750;
+                try { TickDiscovery(now); } catch (Exception ex) { FinishDiscovery(ex.Message); }
+            }
+            return;
+        }
         try { ObserveLogin(now); }
         catch (IOException) { /* Retry on the next observation. */ }
         catch (UnauthorizedAccessException) { /* Storage may be temporarily unavailable. */ }
@@ -274,7 +285,19 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             else if (advertised != 0) Withdraw();
             if (!Running) return;
             if (now > deadline) throw new InvalidOperationException(Status + "：時間切れ");
-            if (!localReady) return;
+            if (!localReady)
+            {
+                if (step == Step.Login && connectNextSender && !Plugin.ClientState.IsLoggedIn &&
+                    !Busy("Lifestream.IsBusy") && Busy("Lifestream.CanAutoLogin"))
+                {
+                    var parts = donor.Name.Split('@');
+                    if (parts.Length != 2 || !Plugin.PluginInterface.GetIpcSubscriber<string,string,bool>("Lifestream.ConnectAndLogin").InvokeFunc(parts[0],parts[1]))
+                        throw new InvalidOperationException("次の送り元へのログインを開始できません");
+                    connectNextSender = false;
+                    lsOwned = true;
+                }
+                return;
+            }
             if (Plugin.Condition.Any(ConditionFlag.InCombat, ConditionFlag.Unconscious, ConditionFlag.BoundByDuty))
                 throw new InvalidOperationException("戦闘中・戦闘不能・コンテンツ中のため停止");
             if (step == Step.Login)
@@ -288,7 +311,17 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
                 }
                 else if (!AutoRetainerLoaded)
                 {
-                    Status = $"{donor.Name} — AutoRetainerが無効のため手動ログイン待ち";
+                    if (!requested && !Busy("Lifestream.IsBusy"))
+                    {
+                        var logout = Plugin.PluginInterface.GetIpcSubscriber<int>("Lifestream.Logout");
+                        if (logout.HasFunction && Plugin.PluginInterface.GetIpcSubscriber<string,string,bool>("Lifestream.ConnectAndLogin").HasFunction)
+                        {
+                            logout.InvokeFunc();
+                            requested = connectNextSender = lsOwned = true;
+                            Status = $"{donor.Name} — Lifestreamでキャラ切替中";
+                        }
+                        else Status = $"{donor.Name} — 手動ログイン待ち";
+                    }
                 }
                 else if (!requested && !AutoRetainerState("IsBusy"))
                 {
@@ -481,6 +514,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     }
     public void Dispose()
     {
+        if (discoveryActive) FinishDiscovery("名簿確認を停止");
         Plugin.Framework.Update -= Update;
         Withdraw();
         Stop();
