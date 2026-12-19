@@ -103,7 +103,7 @@ internal sealed unsafe partial class AccountDelivery
         if (discoveryStep == DiscoveryStep.ReturnLogin)
         {
             if (!Plugin.ClientState.IsLoggedIn || LiveAccount()==0) return;
-            FinishDiscovery(Plugin.PlayerState.ContentId==originId && LiveAccount()==originAccount
+            FinishDiscovery(Plugin.PlayerState.ContentId==originId
                 ? "名簿を更新しました" : "開始時と異なるキャラでログインしました");
             return;
         }
@@ -167,6 +167,9 @@ internal sealed unsafe partial class AccountDelivery
         string signature = string.Join(",",lobbyCharacters.Keys.Order());
         if (stableSince == 0 || signature!=stableList) { stableSince=now; stableList=signature; return; }
         if (now-stableSince < 2500) return;
+        // Bind the confirmed service-slot listing to the character that started discovery.
+        var verified = lobbyCharacters.Select(p => new Sender(p.Key,$"{p.Value.Name}@{p.Value.World}")).ToArray();
+        WriteAtomic(Path.Combine(Folder,$"delivery-roster-{originId}-{lobby->WorldId}.json"),verified);
         foreach (var (cid,row) in lobbyCharacters)
         {
             var prior = Read<Membership>(MembershipPath(cid));
