@@ -169,6 +169,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
 
     private void ValidateStart(bool requireTravel)
     {
+        if (RestorePending) throw new InvalidOperationException("AutoRetainerの復元を待っています。");
         if (!IsReady || Occupied || Plugin.Condition[ConditionFlag.OccupiedSummoningBell])
             throw new InvalidOperationException("ログインし、操作可能な状態で開始してください。");
         if (plugin.Configuration.LinkEnabled)
@@ -439,6 +440,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
                 Plugin.Log.Warning(ex, "[AM-Drift] sampling stopped");
             }
         }
+        if (!Running && RestorePending && now >= retryRestoreAt) RestoreRetainerAutomation();
         if (!Running || PausedForSupplies) return;
         if ((moving || approachPath != null) && (!IsReady || Plugin.PlayerState.ContentId != current.Id ||
             Plugin.ClientState.TerritoryType != approachZone))
@@ -920,6 +922,7 @@ internal sealed unsafe partial class SubmarineCycle : IDisposable
     public void Dispose()
     {
         Stop();
+        if (RestorePending) RestoreRetainerAutomation(force: true);
         Plugin.Framework.Update -= Update;
     }
 }
