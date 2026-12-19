@@ -114,7 +114,7 @@ internal sealed unsafe partial class AccountDelivery
     }
     private void ApproachBell()
     {
-        if (Busy("Lifestream.IsBusy") || Busy("AutoRetainer.PluginState.IsBusy")) return;
+        if (Busy("Lifestream.IsBusy") || AutoRetainerState("IsBusy")) return;
         lsOwned = false;
         if (Plugin.PlayerState.CurrentWorld.RowId != Plugin.PlayerState.HomeWorld.RowId)
         {
@@ -130,7 +130,7 @@ internal sealed unsafe partial class AccountDelivery
             return;
         }
         if (!Walk(bell.Position,3f)) return;
-        if (!Busy("AutoRetainer.GetSuppressed"))
+        if (AutoRetainerLoaded && !Busy("AutoRetainer.GetSuppressed"))
         {
             Plugin.PluginInterface.GetIpcSubscriber<bool,object>("AutoRetainer.SetSuppressed").InvokeAction(true);
             suppressedByUs=true;
