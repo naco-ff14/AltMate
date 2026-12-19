@@ -22,6 +22,8 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
     private Step step;
     private HashSet<uint> items = new();
     private ulong recipient;
+    private ulong deliveryOrigin;
+    private readonly HashSet<ulong> lobbyVerifiedDonors = new();
     private bool connectNextSender;
     private long next, deadline;
     private bool requested, dropOwned, lsOwned, suppressedByUs;
@@ -187,6 +189,16 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(world))
                 senders[member.CharacterId] = new(member.CharacterId, $"{name}@{world}");
         }
+        lobbyVerifiedDonors.Clear();
+        foreach (var path in Directory.EnumerateFiles(Folder,$"delivery-roster-{current}-*.json"))
+        {
+            foreach (var member in Read<Sender[]>(path) ?? [])
+            {
+                if (member.Id == 0 || member.Id == to || member.Id == current || string.IsNullOrWhiteSpace(member.Name)) continue;
+                senders[member.Id] = member;
+                lobbyVerifiedDonors.Add(member.Id);
+            }
+        }
         return senders.Values.OrderBy(c=>c.Name).ToArray();
     }
 
@@ -230,6 +242,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
             accountLease = Lease($"automation-account-{senderAccount}.lock");
             recipientLease = Lease($"trade-recipient-{to}.lock");
             recipient = to;
+            deliveryOrigin = me;
             Report.Clear();
             Report.Add($"送り元 {roster.Length} 人：{string.Join("、", roster.Select(c => c.Name))}");
             donors.Clear();
@@ -306,7 +319,7 @@ internal sealed unsafe partial class AccountDelivery : IDisposable
                 {
                     var actual = LiveAccount();
                     if (actual == 0) return;
-                    if (actual != senderAccount) throw new InvalidOperationException("送り元の所属が変わったため回収を停止しました");
+                    if (actual != senderAccount && (donor.Id == deliveryOrigin || !lobbyVerifiedDonors.Contains(donor.Id))) throw new InvalidOperationException("送り元の所属が変わったため回収を停止しました");
                     Enter(Step.Saddle,"チョコボかばんから回収");
                 }
                 else if (!AutoRetainerLoaded)
